@@ -659,6 +659,109 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - The same source with CRLF line endings gives the same fingerprint.
   - `git add --renormalize .` changed no file: every `.py` was already LF.
 
+## Step 4b: PII detectors v2
+
+### D4b.0 What the round-1 holdout showed (pii_v1, `--final` run by the user)
+- **Context:** the run is logged in `evals/pii_runs.jsonl` (commit `706719d`, fingerprint `pii_v1:25a0b95ad82a`).
+- **Results on the user's 10 rows:**
+  - **Two real leaks:**
+    - u-pii-06 `sk_test_…` (SECRET, 0/1). The vendor list knew `sk-` but not Stripe's `sk_test_`.
+    - u-pii-10 `2125550174` (PHONE). A bare digit run was redacted only after a phone keyword.
+  - **One false positive, accepted by the user:** u-pii-04 `202-555-0182`, called an order number.
+  - **Names:** 0/2, as expected (no detector).
+- **Decision (user):** fix the *classes* of leak, not the rows. The fix is a new version, `pii_v2`. Round 1 is now in-sample for v2 (D4b.6).
+
+### D4b.1 Generic SECRET detector next to the vendor list
+- **Context:** a vendor-prefix list can't generalize: every new provider is a new miss.
+- **Decision:** keep the list, and add a generic detector that runs after it. It flags a token when:
+  - **shape:** at least 20 characters from `[A-Za-z0-9_+-]` (plus up to 2 trailing `=`), with both letters and digits;
+  - **entropy:** Shannon entropy ≥ **3.5 bits/char**;
+  - **evidence:** a secret word (key, token, secret, password, passwd, pwd, api, apikey, bearer, credential; plurals and compounds like `api_key`, `X-API-Key` and `apiKey` count) within **30 characters before it on the same line**, **or** a `word_live_` / `word_test_` / `word_prod_` prefix.
+- **Threshold choice:** set on in-sample rows only.
+  - The positives measured 3.9–4.7 bits/char; 32-character hex keys measured 3.91.
+  - UUIDs and word-like identifiers measured about 3.4–3.5.
+- **Excluded characters:**
+  - `/` is left out of the token shape, so URL paths split into segments. The cost is a gap: AWS secret access keys containing `/` (D4b.7).
+  - `.` is left out so domains and sentences don't join into one token.
+- **Alternatives:**
+  - entropy alone: flags every SHA and UUID;
+  - a bigger vendor list: same failure as v1;
+  - an NER or ML classifier: a new dependency.
+- **Evidence (in-sample):** 8/8 generic positives caught, including u-pii-06 (prefix shape plus "key"). False positives on the hard negatives:
+
+  | hard negatives | rows | false positives | which |
+  |---|---|---|---|
+  | UUIDs | 2 | 1 | p51: "The API returned request_id <uuid>" ("API" within 30 chars) |
+  | git SHAs | 3 | 1 | p54: "The token refresh fix is in <sha>" ("token" before it) |
+  | base64 data | 2 | 0 | p56 has "key" nearby but its entropy is below 3.5 (long runs of `A`) |
+  | long order ids | 2 | 0 | |
+  | id in a URL path next to "api" | 1 | 1 | p59 |
+
+  The false positives happen only when a secret word sits right before the token. That is the accepted cost: when unsure, redact (D4b.3).
+
+### D4b.2 Plaintext passwords (user addition)
+- **Context:** short, low-entropy passwords ("hunter2", "Tr0ub4dor&3") are below every generic-detector threshold.
+- **Decision (user):**
+  - After password / passwd / pwd / passcode followed by `:`, `=`, `is` or `was`, the next token is SECRET, whatever its length or entropy.
+  - Surrounding quotes and trailing sentence punctuation are not part of it, so a password that really ends in `!` loses that character (a known boundary limit).
+- **Addition (mine):** after "is" or "was" only, a short stoplist of ordinary words is not redacted ("the password is incorrect", "your password was reset"). It doesn't apply after `:` or `=`.
+  - Without the stoplist, the provider would read "the password is [SECRET_1]" for an ordinary complaint.
+  - Easy to remove if unwanted.
+- **Evidence (in-sample):**
+  - 5/5 positives caught: `password:`, `password is`, `DB_PASSWORD=`, `passcode was … ,`, and `pwd = '…'`.
+  - 0 false positives on 5 negatives: "reset your password via", "Password requirements: …", "is incorrect", "was reset", "forgot my password".
+
+### D4b.3 Bare digit runs: redacted by default, known-safe cases carved out
+- **Context:** v1 redacted a bare 10–15 digit run only after a phone keyword, and the holdout leaked one (u-pii-10).
+- **Decision (user):**
+  - A bare 10–15 digit run is PHONE unless one of these comes **right before it**: order, ticket, invoice, ref, reference, tracking or case, or `#`.
+  - "Right before" means the word, then at most three filler words (no, nr, number, num, id, is, was, the), then separators. So "order number is 5551234567" is carved out, but "my order didn't come, call 6175550100" is still redacted.
+  - The v1 phone-keyword rule is removed, since it is now redundant.
+  - Luhn-valid runs are still caught as CARD first.
+  - Formatted numbers (`202-555-0182`) are untouched by the carve-out (user, answer 4), so u-pii-04 stays an accepted false positive.
+- **"account" is not a carve-out (user, answer 1).** An account number is financial data. Carving it out would send it raw to untrusted providers.
+- **Principle (user):** this follows the same principle as the routing default (`always_premium`, D3b.9): **when unsure, take the safe action and carve out known-safe cases.**
+- **Evidence (in-sample):**
+  - Bare-run positives 3/3 (p70, p71, p77) plus u-pii-10.
+  - 0 false positives on the 6 carve-out negatives (p72–p76, p78) plus p27 and u-pii-09.
+- **Measured costs, not fixed (user, answer 2: measure first):**
+  - Unix timestamps (p79 ×2 and p80) become `[PHONE_n]`. An untrusted provider can't reason about their value, though the client still gets the original back.
+  - An EAN barcode (p31, 13 digits, fails Luhn) also becomes PHONE.
+
+### D4b.4 Hard negatives committed before detector code
+- **Decision:** the 38 in-sample rows for v2 (p43–p80) were committed in `68f4a4c`, before any v2 detector code.
+  - They cover generic-secret positives and hard negatives, passwords and their negatives, bare runs with and without carve-out words, and timestamps.
+- **Evidence:** the commit order in git history.
+
+### D4b.5 Names: still no detector; a local-model detector is the future option
+- **Decision (user):** no NAME detector in v2. Names reach untrusted providers. The eval keeps reporting this as a "no detector" bucket: 0/7 in-sample, and 0/2 in user round 1.
+- **Reason:** regex can't tell names from capitalised words such as products, places and sentence starts. An NER library (D4a.8, Presidio/spaCy) is a heavy new dependency that needs approval.
+- **Future option (user):** use the **trusted local model** (ollama) as a name detector before requests go to untrusted providers. Costs to measure first:
+  - about 0.4–1 s added to every untrusted request (ollama p50 is 361 ms, D4a.2);
+  - the model's own recall and precision, which need an eval;
+  - what to do when ollama is down: fail closed (refuse untrusted routing) or fail open (send with names).
+  - The model must not be able to rewrite the request: it returns spans only, and the gateway redacts.
+
+### D4b.6 Versioning and holdout rounds
+- **Decision (user):**
+  - The detector version is `PII_DETECTORS_VERSION = "pii_v2"`.
+  - User rows carry `"round"` (required, an integer ≥ 1). Other sources carry none.
+  - The user's existing 10 rows are **round 1**.
+- **Mechanism:**
+  - `evals/pii.py` has `SEEN_ROUNDS = {"pii_v1": 0, "pii_v2": 1}`.
+  - A user row is out-of-sample when its round is above the version's entry. A version with no entry can't be scored.
+  - The report groups rows by source and round: `claude`, `user r1`, later `user r2`.
+  - `--final` refuses when a version has no out-of-sample rows, so v2 can't use up its one holdout run before round 2 exists.
+- **Note:** adding `round` doesn't change v1's logged `out_of_sample_sha`, which hashes id, text and entities only.
+- **Process:** v2 is frozen in a commit. Round 2 is added by the user as a fresh holdout and scored once with `--final`.
+
+### D4b.7 Known gaps after v2 (recorded, not fixed)
+- AWS secret access keys containing `/` (the generic token shape excludes `/`). The AWS key *id* (`AKIA…`) is still caught by the vendor list.
+- A password ending in punctuation loses that last character (D4b.2).
+- "in case 6175550100 doesn't work": "case" carves the number out.
+- Bare runs of 16+ digits that fail Luhn aren't PHONE (by design: longer than E.164 allows).
+- Names (D4b.5).
+
 ## Pending for step 5 (recorded, not built)
 
 ### P5.1 The cache stores redacted responses only

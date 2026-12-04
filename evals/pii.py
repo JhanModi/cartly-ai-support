@@ -1,14 +1,19 @@
-"""PII detector eval: precision and recall per type, in-sample vs out-of-sample.
+"""PII detector eval: precision and recall per type, grouped by source and round.
 
-    uv run python -m evals.pii                    # in-sample rows only (source != "user")
-    uv run python -m evals.pii --final            # also the out-of-sample rows (source == "user"), once
+    uv run python -m evals.pii                    # in-sample groups only
+    uv run python -m evals.pii --final            # also the out-of-sample groups, once per detector version
 
 Rows (evals/pii.jsonl), one JSON object per line:
-    {"id": "u01", "source": "user", "text": "...",
+    {"id": "u01", "source": "user", "round": 2, "text": "...",
      "entities": [{"type": "EMAIL", "value": "a@b.co"}, {"type": "PHONE", "value": "555-0100", "occurrence": 2}],
      "note": "optional"}
 `value` must appear in `text`; `occurrence` (default 1) picks which appearance when it repeats.
 A row with "entities": [] is a negative: any detection in it is a false positive.
+
+Rounds: every "user" row carries "round" (an integer >= 1); other sources carry none.
+SEEN_ROUNDS says which user rounds each detector version was built after seeing: a user
+row is in-sample for a version when its round <= that number, out-of-sample otherwise.
+Rows of other sources (written alongside the detectors) are always in-sample.
 
 Scoring is strict: a detection counts only with the exact span and type. Two extra views:
 - "covered": the expected text is fully inside detected spans of ANY type, so it was
@@ -17,11 +22,12 @@ Scoring is strict: a detection counts only with the exact span and type. Two ext
 Types with no detector (NAME, or a custom type the config doesn't define) are reported
 in a "no detector" bucket with recall 0, never silently dropped.
 
-Holdout discipline (step 4a): the detectors were frozen in a commit before any "user"
-row existed. The out-of-sample group is scored only with --final, only from a clean
-gateway/pii.py, once per detector fingerprint, and every --final run is appended to
-evals/pii_runs.jsonl (a --force re-run is allowed and recorded as forced). Changing a
-detector after seeing those results means a new PII_DETECTORS_VERSION.
+Holdout discipline (steps 4a, 4b): the detectors are frozen in a commit before the user
+round they are tested on exists. Out-of-sample groups are scored only with --final, only
+from a clean gateway/pii.py, once per detector fingerprint, and every --final run is
+appended to evals/pii_runs.jsonl (a --force re-run is allowed and recorded as forced).
+Changing a detector after seeing those results means a new PII_DETECTORS_VERSION and a
+SEEN_ROUNDS entry for it.
 """
 
 from __future__ import annotations
@@ -48,7 +54,8 @@ DEFAULT_RUNS_FILE = Path(__file__).with_name("pii_runs.jsonl")
 DEFAULT_PROVIDERS_FILE = ROOT / "providers.toml"
 FROZEN_PATHS = ("gateway/pii.py",)
 USER_SOURCE = "user"
-GROUPS = (("in-sample", lambda r: r.source != USER_SOURCE), ("out-of-sample", lambda r: r.source == USER_SOURCE))
+# Detector version -> highest user round it was built after seeing (decisions D4b.6).
+SEEN_ROUNDS = {"pii_v1": 0, "pii_v2": 1}
 
 
 class EvalFileError(ValueError):
@@ -70,6 +77,14 @@ class Row:
     text: str
     expected: list[Expected]
     note: str = ""
+    round: int | None = None
+
+    @property
+    def group(self) -> str:
+        return self.source if self.round is None else f"{self.source} r{self.round}"
+
+    def in_sample(self, seen: int) -> bool:
+        return self.round is None or self.round <= seen
 
 
 def _find_occurrence(text: str, value: str, occurrence: int) -> int:
@@ -102,6 +117,12 @@ def load_rows(path: Path) -> list[Row]:
         ids.add(rid)
         if not isinstance(source, str) or not source:
             raise EvalFileError(f'{where}: source must be a non-empty string (your rows: "user")')
+        rnd = obj.get("round")
+        if source == USER_SOURCE:
+            if not isinstance(rnd, int) or isinstance(rnd, bool) or rnd < 1:
+                raise EvalFileError(f'{where}: "user" rows need "round", an integer >= 1')
+        elif "round" in obj:
+            raise EvalFileError(f'{where}: only "user" rows carry a round')
         if not isinstance(text, str):
             raise EvalFileError(f"{where}: text must be a string")
         if not isinstance(ents, list):
@@ -124,8 +145,16 @@ def load_rows(path: Path) -> list[Row]:
         spans = sorted((x.start, x.end) for x in expected)
         if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
             raise EvalFileError(f"{where}: entities overlap")
-        rows.append(Row(rid, source, text, expected, str(obj.get("note") or "")))
+        rows.append(Row(rid, source, text, expected, str(obj.get("note") or ""), rnd))
     return rows
+
+
+def group_rows(rows: list[Row]) -> dict[str, list[Row]]:
+    """By source and round: other sources first, then user rounds in order."""
+    groups: dict[str, list[Row]] = {}
+    for r in sorted(rows, key=lambda r: (r.source == USER_SOURCE, r.source, r.round or 0)):
+        groups.setdefault(r.group, []).append(r)
+    return groups
 
 
 # ---------------------------------------------------------------- scoring
@@ -327,23 +356,32 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, tomllib.TOMLDecodeError, ConfigError) as e:
         print(f"error: {args.providers_file}: {e}", file=sys.stderr)
         return 2
+    if PII_DETECTORS_VERSION not in SEEN_ROUNDS:
+        print(f"error: {PII_DETECTORS_VERSION} has no SEEN_ROUNDS entry in evals/pii.py; add the highest user "
+              "round it was built after seeing", file=sys.stderr)
+        return 2
+    seen = SEEN_ROUNDS[PII_DETECTORS_VERSION]
     detectors = detectors_for(compile_custom(list(custom)))
     detected_types = set(BUILTIN_TYPES) | {t for t, _ in custom}
     fp = fingerprint(custom)
     commit = _git("rev-parse", "--short", "HEAD")
     dirty = _git("status", "--porcelain", "--", *FROZEN_PATHS)
 
-    in_rows = [r for r in rows if GROUPS[0][1](r)]
-    out_rows = [r for r in rows if GROUPS[1][1](r)]
+    in_rows = [r for r in rows if r.in_sample(seen)]
+    out_rows = [r for r in rows if not r.in_sample(seen)]
+    groups = group_rows(rows)
     p(f"PII eval: {args.file}")
-    p(f"detectors: {fp}   commit: {commit or '?'}{' (gateway/pii.py has uncommitted changes)' if dirty else ''}")
+    p(f"detectors: {fp} (built after seeing user rounds <= {seen})   commit: {commit or '?'}"
+      f"{' (gateway/pii.py has uncommitted changes)' if dirty else ''}")
     p(f"custom types: {[t for t, _ in custom] or 'none'}   rows: {len(rows)} "
       f"(in-sample {len(in_rows)}, out-of-sample {len(out_rows)})")
+    p("groups: " + ", ".join(f"{name} {len(g)} ({'in' if g[0].in_sample(seen) else 'out-of'}-sample)"
+                             for name, g in groups.items()))
 
     if args.final:
         if not out_rows:
-            print(f'error: --final scores the out-of-sample rows, and there are none (source "{USER_SOURCE}")',
-                  file=sys.stderr)
+            print(f"error: --final scores the out-of-sample rows, and {PII_DETECTORS_VERSION} has none "
+                  f'(source "{USER_SOURCE}" with round > {seen})', file=sys.stderr)
             return 2
         if dirty and not args.force:
             print(f"error: gateway/pii.py has uncommitted changes; the holdout is scored against committed "
@@ -357,16 +395,19 @@ def main(argv: list[str] | None = None) -> int:
                   "per detector version (use --force to re-run; it is recorded as forced).", file=sys.stderr)
             return 2
 
-    results = {"in-sample": print_group("in-sample (source != \"user\")", score(in_rows, detectors, detected_types),
-                                        detected_types, p)}
+    results = {}
+    for name, g in groups.items():
+        inside = g[0].in_sample(seen)
+        if inside or args.final:
+            results[name] = print_group(f"{name} ({'in' if inside else 'out-of'}-sample)",
+                                        score(g, detectors, detected_types), detected_types, p)
     if args.final:
-        results["out-of-sample"] = print_group('out-of-sample (source "user")',
-                                               score(out_rows, detectors, detected_types), detected_types, p)
         entry = {
             "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "commit": commit, "dirty": bool(dirty), "fingerprint": fp, "forced": args.force,
-            "custom_types": [t for t, _ in custom],
+            "seen_rounds": seen, "custom_types": [t for t, _ in custom],
             "rows": {"in-sample": len(in_rows), "out-of-sample": len(out_rows)},
+            "groups": {name: {"rows": len(g), "in_sample": g[0].in_sample(seen)} for name, g in groups.items()},
             "out_of_sample_ids": [r.id for r in out_rows],
             "out_of_sample_sha": _sha(json.dumps([[r.id, r.text, [(e.type, e.value, e.start) for e in r.expected]]
                                                   for r in out_rows])),

@@ -28,22 +28,29 @@ ROWS = [
     {"id": "c2", "source": "claude", "text": "Ask Tom, then Tom again",
      "entities": [{"type": "NAME", "value": "Tom"}, {"type": "NAME", "value": "Tom", "occurrence": 2}]},
     {"id": "c3", "source": "claude", "text": "order 4111111111111111 shipped", "entities": []},  # Luhn-valid: FP
-    {"id": "u1", "source": "user", "text": "call (303) 555-0142", "entities": [{"type": "PHONE", "value": "(303) 555-0142"}]},
-    {"id": "u2", "source": "user", "text": "phone 303 555 0142", "entities": [{"type": "PHONE", "value": "303 555 0142"}]},
+    # Round 1 has been seen by the current detectors (in-sample); round 99 never has (holdout).
+    {"id": "s1", "source": "user", "round": 1, "text": "mail bob@example.org",
+     "entities": [{"type": "EMAIL", "value": "bob@example.org"}]},
+    {"id": "u1", "source": "user", "round": 99, "text": "call (303) 555-0142",
+     "entities": [{"type": "PHONE", "value": "(303) 555-0142"}]},
+    {"id": "u2", "source": "user", "round": 99, "text": "phone 303 555 0142",
+     "entities": [{"type": "PHONE", "value": "303 555 0142"}]},
 ]
 
 
 def test_repo_file_scores_in_sample_only_by_default():
     proc = _run()
     assert proc.returncode == 0, proc.stderr
-    assert "in-sample" in proc.stdout and "=== out-of-sample" not in proc.stdout
+    assert "=== claude (in-sample)" in proc.stdout and "(out-of-sample):" not in proc.stdout
 
 
 def test_report_counts_misses_false_positives_and_no_detector(tmp_path):
     proc = _run("--file", _write(tmp_path / "r.jsonl", ROWS), "--providers-file", str(tmp_path / "none.toml"))
     assert proc.returncode == 0, proc.stderr
     out = proc.stdout
-    assert "2 out-of-sample rows not scored" in out and "=== out-of-sample" not in out
+    assert "2 out-of-sample rows not scored" in out and "(out-of-sample):" not in out
+    assert "groups: claude 3 (in-sample), user r1 1 (in-sample), user r99 2 (out-of-sample)" in out
+    assert "=== user r1 (in-sample): 1 rows" in out
     assert "c3    false_positive  CARD" in out
     assert out.count("no_detector     NAME") == 2
     assert "(no detector)" in out
@@ -56,13 +63,15 @@ def test_final_scores_out_of_sample_once_and_records_it(tmp_path):
     # --force so the test also works while gateway/pii.py has uncommitted edits.
     proc = _run(*common, "--final", "--force")
     assert proc.returncode == 0, proc.stderr
-    assert "=== out-of-sample" in proc.stdout
+    assert "=== user r99 (out-of-sample)" in proc.stdout
     assert "u2    miss            PHONE        '303 555 0142'" in proc.stdout
     entry = json.loads(runs.read_text(encoding="utf-8").splitlines()[-1])
     assert entry["forced"] is True and entry["out_of_sample_ids"] == ["u1", "u2"]
-    assert entry["results"]["out-of-sample"]["PHONE"]["recall"] == 0.5
-    assert entry["results"]["in-sample"]["EMAIL"]["recall"] == 1.0
-    assert entry["fingerprint"].startswith("pii_v1:")
+    assert entry["results"]["user r99"]["PHONE"]["recall"] == 0.5
+    assert entry["results"]["claude"]["EMAIL"]["recall"] == 1.0
+    assert entry["groups"]["user r1"] == {"rows": 1, "in_sample": True}
+    assert entry["rows"] == {"in-sample": 4, "out-of-sample": 2}
+    assert entry["fingerprint"].startswith("pii_v") and isinstance(entry["seen_rounds"], int)
 
     again = _run(*common, "--final")  # same fingerprint (or a dirty tree): refused
     assert again.returncode == 2
@@ -82,17 +91,23 @@ def test_custom_patterns_come_from_the_providers_file(tmp_path):
     assert "errors: none" in proc.stdout
 
 
-def test_final_without_user_rows_is_refused(tmp_path):
-    proc = _run("--file", _write(tmp_path / "r.jsonl", ROWS[:3]), "--final", "--runs-file", str(tmp_path / "x"))
-    assert proc.returncode == 2 and "there are none" in proc.stderr
+def test_final_without_out_of_sample_rows_is_refused(tmp_path):
+    # Seen rounds only: nothing is held out, so --final must not use up the version's one run.
+    proc = _run("--file", _write(tmp_path / "r.jsonl", ROWS[:4]), "--final", "--runs-file", str(tmp_path / "x"))
+    assert proc.returncode == 2 and "has none" in proc.stderr
+    assert not (tmp_path / "x").exists()
 
 
 def test_bad_rows_are_rejected(tmp_path):
     for bad, msg in [
-        ({"id": "x", "source": "user", "text": "hi", "entities": [{"type": "EMAIL", "value": "a@b.co"}]}, "not in text"),
-        ({"id": "x", "source": "user", "text": "hi", "entities": [{"type": "email", "value": "hi"}]}, "UPPER_CASE"),
+        ({"id": "x", "source": "user", "round": 1, "text": "hi", "entities": [{"type": "EMAIL", "value": "a@b.co"}]}, "not in text"),
+        ({"id": "x", "source": "user", "round": 1, "text": "hi", "entities": [{"type": "email", "value": "hi"}]}, "UPPER_CASE"),
         ({"id": "x", "text": "hi", "entities": []}, "source must be"),
-        ({"id": "x", "source": "user", "text": "hi hi", "entities": [{"type": "A", "value": "hi", "occurrence": 3}]},
+        ({"id": "x", "source": "user", "text": "hi", "entities": []}, 'need "round"'),
+        ({"id": "x", "source": "user", "round": 0, "text": "hi", "entities": []}, 'need "round"'),
+        ({"id": "x", "source": "user", "round": True, "text": "hi", "entities": []}, 'need "round"'),
+        ({"id": "x", "source": "claude", "round": 1, "text": "hi", "entities": []}, "only \"user\" rows"),
+        ({"id": "x", "source": "user", "round": 1, "text": "hi hi", "entities": [{"type": "A", "value": "hi", "occurrence": 3}]},
          "not in text"),
     ]:
         proc = _run("--file", _write(tmp_path / "bad.jsonl", [bad]))

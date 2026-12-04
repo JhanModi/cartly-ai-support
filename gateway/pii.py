@@ -1,8 +1,12 @@
 """PII detection and reversible redaction (stdlib only).
 
-Detectors: EMAIL, PHONE, CARD (Luhn-checked), IPV4, SSN (US, dashed), SECRET (API keys,
-tokens, private keys), plus custom patterns from providers.toml [pii].custom.
-Not detected: person names (needs NER; see decisions D4a). Internal ids such as
+Detectors: EMAIL, PHONE, CARD (Luhn-checked), IPV4, SSN (US, dashed), SECRET (vendor API
+keys, private keys, generic high-entropy tokens near a secret word or with a
+word_live_/word_test_/word_prod_ prefix, plaintext passwords after "password:" etc.),
+plus custom patterns from providers.toml [pii].custom.
+Bare 10-15 digit runs are PHONE unless an order/ticket/invoice/ref/... word or "#" comes
+right before them (when unsure, redact; decisions D4b.3).
+Not detected: person names (needs NER; see decisions D4b.5). Internal ids such as
 "Customer #43532" are not redacted unless a custom pattern says so.
 
 Reversible redaction (per request): each distinct value becomes a typed placeholder
@@ -14,12 +18,13 @@ never logged. Logs use one-way redaction ([EMAIL]).
 from __future__ import annotations
 
 import copy
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-PII_DETECTORS_VERSION = "pii_v1"
+PII_DETECTORS_VERSION = "pii_v2"
 
 TYPE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 BUILTIN_TYPES = ("SECRET", "EMAIL", "CARD", "SSN", "IPV4", "PHONE")
@@ -74,6 +79,60 @@ def _intl_phone_ok(value: str, text: str, start: int) -> bool:
     return 8 <= n <= 15  # E.164 allows at most 15 digits
 
 
+# Bare digit runs: a known-safe reference word (or "#") right before the number, with at
+# most three filler words between ("order number is 5551234567", "invoice no. 9000123").
+# "account" is deliberately not here: an account number is financial data (D4b.3).
+_DIGIT_RUN_CARVE_OUT_RE = re.compile(
+    r"(?:(?<![A-Za-z])(?i:order|ticket|invoice|ref|reference|tracking|case)(?i:s)?"
+    r"(?:[\s:#.-]*(?i:no|nr|number|num|id|is|was|the)(?![A-Za-z])){0,3}[\s:#.-]*|#\s*)$")
+
+
+def _bare_digits_ok(value: str, text: str, start: int) -> bool:
+    return not _DIGIT_RUN_CARVE_OUT_RE.search(text[max(0, start - 60):start])
+
+
+def shannon_entropy(s: str) -> float:
+    """Bits per character of the string's own character distribution."""
+    n = len(s)
+    return -sum(c / n * math.log2(c / n) for c in Counter(s).values())
+
+
+GENERIC_SECRET_MIN_ENTROPY = 3.5   # set on in-sample rows only (D4b.1)
+GENERIC_SECRET_CONTEXT_CHARS = 30
+_SECRET_PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9]{1,15}_(?i:live|test|prod)_")
+# A secret word just before the token: "api_key=", "X-API-Key:", "my token is", "apiKey".
+_SECRET_CONTEXT_RE = re.compile(
+    r"(?<![A-Za-z])(?i:apikey|api|key|token|secret|password|passwd|pwd|bearer|credential)(?i:s)?(?![a-z])")
+
+
+def _generic_secret_ok(value: str, text: str, start: int) -> bool:
+    if not (any(c.isalpha() for c in value) and any(c.isdigit() for c in value)):
+        return False
+    if shannon_entropy(value) < GENERIC_SECRET_MIN_ENTROPY:
+        return False
+    if _SECRET_PREFIX_RE.match(value):
+        return True
+    before = text[max(0, start - GENERIC_SECRET_CONTEXT_CHARS):start].rsplit("\n", 1)[-1]
+    return bool(_SECRET_CONTEXT_RE.search(before))
+
+
+# After "password is/was", these words describe the password instead of being it
+# ("the password is incorrect", "your password was reset"). Not applied after ":" or "=".
+_PASSWORD_NOT_A_VALUE = frozenset("""
+    a an the not no never now still also only very really too being been
+    incorrect wrong invalid correct valid required optional missing empty blank
+    expired reset changed updated saved stored set sent hashed encrypted protected
+    weak strong short long same different case-sensitive accepted rejected visible hidden
+""".split())
+_PASSWORD_VERB_BEFORE_RE = re.compile(r"(?i:\b(?:is|was))\s*[\"'`]?$")
+
+
+def _password_ok(value: str, text: str, start: int) -> bool:
+    if _PASSWORD_VERB_BEFORE_RE.search(text[max(0, start - 8):start]):
+        return value.lower() not in _PASSWORD_NOT_A_VALUE
+    return True
+
+
 # --------------------------------------------------------------------- built-in patterns
 
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
@@ -90,6 +149,15 @@ BUILTIN_DETECTORS: tuple[Detector, ...] = (
     Detector("SECRET", re.compile(r"(?<![\w-])AIza[0-9A-Za-z_-]{35}(?![\w-])")),
     Detector("SECRET", re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}")),
     Detector("SECRET", re.compile(r"(?i:\bbearer)\s+([A-Za-z0-9._~+/=-]{20,})"), group=1),
+    # Plaintext password after password/passwd/pwd/passcode + ":" "=" "is" "was": the next
+    # token, whatever its length or entropy (quotes and trailing punctuation not included).
+    Detector("SECRET", re.compile(
+        r"(?<![A-Za-z])(?i:password|passwd|pwd|passcode)\s*(?:[:=]|(?i:is|was)(?=\s))\s*[\"'`]?"
+        r"([^\s\"'`]*[^\s\"'`.,;:!?)])"), _password_ok, group=1),
+    # Generic: 20+ chars mixing letters and digits, high entropy, and a secret word just
+    # before it or a word_live_ / word_test_ / word_prod_ prefix (D4b.1).
+    Detector("SECRET", re.compile(r"(?<![A-Za-z0-9_+-])[A-Za-z0-9][A-Za-z0-9_+-]{19,}={0,2}(?![A-Za-z0-9_+=-])"),
+             _generic_secret_ok),
     Detector("EMAIL", re.compile(
         r"(?<![\w.+%-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])")),
     # Cards as printed: 13-19 digits unbroken, groups of 4 (last group 1-4), or Amex 4-6-5.
@@ -103,10 +171,9 @@ BUILTIN_DETECTORS: tuple[Detector, ...] = (
     Detector("PHONE", re.compile(r"(?<![\w+])\+\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}(?!\d)"), _intl_phone_ok),
     # North American formatted: (303) 555-0142, 720-555-0199, 720.555.0123.
     Detector("PHONE", re.compile(r"(?<![\w(])(?:\(\d{3}\)\s?|\d{3}[-.])\d{3}[-.]\d{4}(?![\d-])")),
-    # Bare digit run only right after a phone keyword: "phone: 6175550100".
-    Detector("PHONE", re.compile(
-        r"(?i:\b(?:phone|tel|telephone|mobile|cell|whatsapp)\b)[\s:#.]*(?:(?i:no|number)[\s:#.]*)?(\+?\d{10,15})(?!\d)"),
-        group=1),
+    # Bare 10-15 digit run: PHONE unless a reference word or "#" is right before it (D4b.3).
+    # Luhn-valid runs were already taken by CARD above.
+    Detector("PHONE", re.compile(r"(?<![\w.+/-])\d{10,15}(?![\w-]|[.,]\d)"), _bare_digits_ok),
 )
 
 

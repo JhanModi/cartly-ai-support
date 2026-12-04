@@ -161,6 +161,27 @@ def test_customer_number_is_not_redacted_by_default(client, fake_b):
     assert fake_b.last_request()["body"]["messages"][0]["content"] == "Customer #43532 wants a refund"
 
 
+# --- pii_v2 (step 4b): generic secrets, plaintext passwords, bare digit runs ---------
+
+def test_v2_secrets_passwords_and_bare_digits_are_redacted(client, fake_b, gateway):
+    text = ("Key sk_test_FAKE_ONLY_7x92kLm83p fails, password: hunter2, call 6175550100 "
+            "about ticket 6175550198.")
+    resp = client.post("/v1/chat/completions", json=chat_body(text, model="premium"))
+    assert resp.status_code == 200
+    sent = fake_b.last_request()["body"]["messages"][0]["content"]
+    assert sent == "Key [SECRET_1] fails, password: [SECRET_2], call [PHONE_1] about ticket 6175550198."
+    assert _content(resp) == f"Echo: {text}"
+    log = gateway.request_log(resp.headers["x-request-id"])
+    assert log["pii_redacted"] == {"SECRET": 2, "PHONE": 1}
+
+
+def test_v2_known_safe_lookalikes_are_not_redacted(client, fake_b):
+    text = ("The password is incorrect; reset your password via the link. Request "
+            "550e8400-e29b-41d4-a716-446655440000, order number 5551234567, invoice no. 900012345678, #3029384756.")
+    client.post("/v1/chat/completions", json=chat_body(text, model="premium"))
+    assert fake_b.last_request()["body"]["messages"][0]["content"] == text
+
+
 # ---------------------------------------------------------------------------
 # Custom patterns and the judge (own gateways)
 # ---------------------------------------------------------------------------

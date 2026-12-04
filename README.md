@@ -123,29 +123,51 @@ Upstream error messages are **never** returned to clients. They are logged with 
   - Mangled placeholders are counted and logged: `[email_1]` or `[EMAIL 1]` are repaired
     (`pii_mangled_restored`); a bare `EMAIL_1` is left alone (`pii_mangled_unrestored`); dropped
     ones are `pii_absent`.
-- **Built-in detectors** (stdlib regex + validation, `gateway/pii.py`): `SECRET` (API keys and tokens:
-  `gsk_`, `sk-…`, `AKIA…`, GitHub, Slack, Google, JWT, Bearer, PEM private keys), `EMAIL`, `CARD`
-  (Luhn-checked), `SSN` (US, invalid ranges excluded), `IPV4` (not after "version"/"v"), `PHONE`
-  (international `+CC…`, North American formats, or digits right after a phone keyword).
+- **Built-in detectors** (`pii_v2`, stdlib regex + validation, `gateway/pii.py`):
+  - `SECRET`:
+    - vendor keys: `gsk_`, `sk-…`, `AKIA…`, GitHub, Slack, Google, JWT, Bearer, PEM private keys;
+    - generic tokens: 20+ characters mixing letters and digits with high entropy, flagged when a secret
+      word (key, token, api, password, …) is just before them, or when they have a `word_live_` /
+      `word_test_` / `word_prod_` prefix;
+    - plaintext passwords: the token after `password:` / `pwd =` / `passcode is` and similar.
+  - `EMAIL`.
+  - `CARD`: Luhn-checked.
+  - `SSN`: US, invalid ranges excluded.
+  - `IPV4`: not after "version" / "v".
+  - `PHONE`:
+    - international `+CC…` and North American formats;
+    - **any bare 10–15 digit run**, unless order / ticket / invoice / ref / reference / tracking / case
+      or `#` comes right before it. When unsure, it is redacted, so Unix timestamps are redacted too.
 - **Not detected:** personal names (no NER), street addresses, and internal ids such as
   `Customer #43532`, which aren't redacted by default. Add company patterns under `[pii] custom`
-  in `providers.toml`.
+  in `providers.toml`. Known gaps are listed in `docs/decisions.md` (D4b.7).
 - **Logs are always redacted** (one-way `[EMAIL]`), for every provider, including upstream error
   text and tracebacks.
 
 ### PII eval
 ```
-uv run python -m evals.pii           # in-sample rows
-uv run python -m evals.pii --final   # also the out-of-sample rows (source "user"), once
+uv run python -m evals.pii           # in-sample groups
+uv run python -m evals.pii --final   # also the out-of-sample groups, once per detector version
 ```
-- `evals/pii.jsonl`: rows of `{"id", "source", "text", "entities": [{"type", "value", "occurrence"?}], "note"}`;
-  `"entities": []` marks a negative row.
-- Reports precision and recall per type (Wilson 95% interval on recall) and "covered" (redacted under
-  any type), for in-sample rows and out-of-sample rows (`"source": "user"`) separately. It lists every miss,
-  boundary error, wrong type and false positive. Types with no detector (e.g. `NAME`) are shown with recall 0.
+- `evals/pii.jsonl` holds rows of
+  `{"id", "source", "round"?, "text", "entities": [{"type", "value", "occurrence"?}], "note"}`.
+  - `"entities": []` marks a negative row.
+  - `"source": "user"` rows need `"round"` (1, 2, …). Other sources have no round.
+- **Groups:** the report groups rows by source and round (`claude`, `user r1`, `user r2`, …).
+  - `SEEN_ROUNDS` in `evals/pii.py` says which user rounds each detector version was built after seeing
+    (`pii_v2` has seen round 1).
+  - Later rounds are out-of-sample.
+- **Each group's report:**
+  - precision and recall per type, with a Wilson 95% interval on recall;
+  - "covered": redacted under any type;
+  - every miss, boundary error, wrong type and false positive;
+  - types with no detector (e.g. `NAME`), shown with recall 0.
 - Custom `[pii]` patterns are read from `providers.toml` (`--providers-file` for another).
-- **Holdout discipline:** out-of-sample rows are scored only with `--final`, from a committed
-  `gateway/pii.py`, once per detector fingerprint. Each run is appended to `evals/pii_runs.jsonl`.
+- **Holdout discipline:**
+  - Out-of-sample groups are scored only with `--final`, from a committed `gateway/pii.py`, once per
+    detector fingerprint.
+  - `--final` refuses to run when there are none.
+  - Each run is appended to `evals/pii_runs.jsonl`.
 
 ### Routing eval
 ```
