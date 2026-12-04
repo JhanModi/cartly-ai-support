@@ -11,6 +11,8 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from gateway.pii import BUILTIN_TYPES, TYPE_NAME_RE, Detector, compile_custom, detectors_for
+
 MAX_TOKENS_PARAMS = ("max_tokens", "max_completion_tokens")
 PROVIDER_NAME_RE = re.compile(r"[a-z0-9_-]{1,64}")
 # extra_body may not override fields the gateway itself controls.
@@ -43,6 +45,9 @@ class ProviderConfig:
     quality: str
     max_context_tokens: int | None = None
     extra_body: dict[str, Any] = field(default_factory=dict)
+    default_max_output_tokens: int | None = None  # sent when the client sends no max tokens
+    trusted: bool = False      # False: requests are PII-redacted before they reach this provider
+    warmup: bool = False       # True: one background warm-up request at startup
     api_key: str | None = None
     disabled_reason: str | None = None
 
@@ -69,6 +74,11 @@ class Settings:
     auto_router: str = DEFAULT_AUTO_ROUTER
     judge_timeout_ms: int = DEFAULT_JUDGE_TIMEOUT_MS
     judge_provider: str | None = None   # None = first enabled fast-class provider of the fast tier
+    pii_custom: tuple[tuple[str, str], ...] = ()   # (TYPE, regex) from [pii].custom
+
+    @property
+    def pii_detectors(self) -> tuple[Detector, ...]:
+        return detectors_for(compile_custom(list(self.pii_custom)))
 
     def provider(self, name: str) -> ProviderConfig:
         return next(p for p in self.providers if p.name == name)
@@ -154,6 +164,21 @@ def _parse_provider(index: int, raw: Any) -> ProviderConfig:
     ):
         raise ConfigError(f"{where}: max_context_tokens must be a positive integer")
 
+    default_out = raw.get("default_max_output_tokens")
+    if default_out is not None and (
+        isinstance(default_out, bool) or not isinstance(default_out, int) or default_out <= 0
+    ):
+        raise ConfigError(f"{where}: default_max_output_tokens must be a positive integer")
+    if default_out is not None and max_context is not None and default_out >= max_context:
+        raise ConfigError(f"{where}: default_max_output_tokens must be smaller than max_context_tokens")
+
+    flags = {}
+    for flag in ("trusted", "warmup"):
+        value = raw.get(flag, False)
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where}: {flag} must be true or false")
+        flags[flag] = value
+
     extra_body = raw.get("extra_body", {})
     if not isinstance(extra_body, dict):
         raise ConfigError(f"{where}: extra_body must be a table")
@@ -178,6 +203,9 @@ def _parse_provider(index: int, raw: Any) -> ProviderConfig:
         quality=quality,
         max_context_tokens=max_context,
         extra_body=dict(extra_body),
+        default_max_output_tokens=default_out,
+        trusted=flags["trusted"],
+        warmup=flags["warmup"],
         api_key=api_key,
         disabled_reason=disabled_reason,
     )
@@ -216,6 +244,8 @@ def load_settings() -> Settings:
     if judge_provider is not None and judge_provider not in names:
         raise ConfigError(f"GATEWAY_JUDGE_PROVIDER {judge_provider!r} is not a provider in {path}")
 
+    pii_custom = parse_pii_config(path, data.get("pii"))
+
     return Settings(
         providers=providers,
         tiers=_parse_tiers(path, data.get("tiers"), set(names)),
@@ -226,7 +256,42 @@ def load_settings() -> Settings:
         auto_router=auto_router,
         judge_timeout_ms=_env_number("GATEWAY_JUDGE_TIMEOUT_MS", DEFAULT_JUDGE_TIMEOUT_MS, cast=int),
         judge_provider=judge_provider,
+        pii_custom=pii_custom,
     )
+
+
+def parse_pii_config(path: Path, raw: Any) -> tuple[tuple[str, str], ...]:
+    """[pii] custom = [{type = "CUSTOMER_ID", pattern = '(?i)\\bcustomer\\s*#\\s*\\d+'}]"""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: [pii] must be a table")
+    unknown = sorted(set(raw) - {"custom"})
+    if unknown:
+        raise ConfigError(f"{path}: unknown keys in [pii]: {unknown}")
+    custom = raw.get("custom", [])
+    if not isinstance(custom, list):
+        raise ConfigError(f"{path}: [pii].custom must be a list of {{type, pattern}} tables")
+    out = []
+    for i, item in enumerate(custom):
+        where = f"[pii].custom[{i}]"
+        if not isinstance(item, dict) or set(item) != {"type", "pattern"}:
+            raise ConfigError(f"{where} must have exactly the keys type and pattern")
+        type_, pattern = item["type"], item["pattern"]
+        if not isinstance(type_, str) or not TYPE_NAME_RE.fullmatch(type_):
+            raise ConfigError(f"{where}: type must match [A-Z][A-Z0-9_]*, got {type_!r}")
+        if type_ in BUILTIN_TYPES:
+            raise ConfigError(f"{where}: type {type_!r} is built in; pick another name")
+        if not isinstance(pattern, str) or not pattern:
+            raise ConfigError(f"{where}: pattern must be a non-empty string")
+        try:
+            compiled = re.compile(pattern)
+        except re.error as e:
+            raise ConfigError(f"{where}: invalid regex ({e})") from None
+        if compiled.fullmatch(""):
+            raise ConfigError(f"{where}: pattern matches the empty string")
+        out.append((type_, pattern))
+    return tuple(out)
 
 
 def _parse_tiers(path: Path, raw: Any, provider_names: set[str]) -> dict[str, TierConfig]:

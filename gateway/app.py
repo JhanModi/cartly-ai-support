@@ -1,4 +1,5 @@
-"""OpenAI-compatible LLM gateway (step 3: tiers, auto routing, context guard; 3b: auto routers)."""
+"""OpenAI-compatible LLM gateway (step 3: tiers, auto routing, context guard; 3b: auto routers;
+4a: output caps, warm-up, PII redaction)."""
 
 from __future__ import annotations
 
@@ -17,10 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from gateway.breaker import CircuitBreaker
 from gateway.config import AUTO, MODEL_NAMES, Settings, load_settings
 from gateway.errors import GatewayError, error_body, error_response, internal_error, invalid_request
-from gateway.logs import log_event, log_exception, log_request, setup_logging
+from gateway.logs import configure_log_redaction, log_event, log_exception, log_request, setup_logging
+from gateway.pii import Redactor, redact_one_way
 from gateway.router import Attempt, route
 from gateway.auto_routers import decide
 from gateway.routing import estimate_prompt_tokens
+from gateway.warmup import start_warmups
 
 # Optional OpenAI params forwarded upstream unchanged (max tokens handled separately).
 FORWARDED_PARAMS = (
@@ -89,6 +92,8 @@ async def lifespan(app: FastAPI):
     setup_logging()
     settings = load_settings()
     app.state.settings = settings
+    app.state.pii_detectors = settings.pii_detectors
+    configure_log_redaction(app.state.pii_detectors)
     app.state.breakers = {
         p.name: CircuitBreaker(settings.breaker_threshold, settings.breaker_cooldown_s)
         for p in settings.providers
@@ -109,10 +114,19 @@ async def lifespan(app: FastAPI):
             log_event("warning", "judge_unavailable",
                       {"detail": "no enabled judge provider; llm_judge will route everything to premium"})
     log_event("info", "auto_router", startup)
+    log_event("info", "pii_redaction", {
+        "untrusted_providers": [p.name for p in settings.providers if not p.trusted],
+        "trusted_providers": [p.name for p in settings.providers if p.trusted],
+        "custom_types": [t for t, _ in settings.pii_custom],
+    })
     app.state.client = httpx.AsyncClient()
+    # Fire-and-forget: never awaited here, so startup and /health don't wait for it.
+    warmups = start_warmups(settings, app.state.client)
     try:
         yield
     finally:
+        for task in warmups:
+            task.cancel()
         await app.state.client.aclose()
 
 
@@ -279,6 +293,13 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     messages = [m.model_dump(exclude_none=True) for m in body.messages]
     est_tokens = estimate_prompt_tokens(messages)
 
+    # PII: one reversible redaction per request, used only for untrusted providers.
+    redactor = Redactor(request.app.state.pii_detectors)
+    redacted_messages = redactor.redact_messages(messages)
+    redacted_params = dict(params)
+    if isinstance(params.get("user"), str):
+        redacted_params["user"] = redact_one_way(params["user"], request.app.state.pii_detectors)
+
     if body.model == AUTO:
         decision = await decide(
             settings.auto_router,
@@ -287,6 +308,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
             client=request.app.state.client,
             breakers=request.app.state.breakers,
             deadline=request.state.start + settings.total_timeout_s,
+            redacted_messages=redacted_messages,
         )
         tier, route_label = decision.tier, decision.route_label
         log["auto_router"] = decision.router
@@ -312,10 +334,12 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
         params=params,
         max_tokens=max_tokens,
         est_prompt_tokens=est_tokens,
-        output_reserve=max_tokens if max_tokens is not None else settings.default_output_reserve,
+        fallback_output_tokens=settings.default_output_reserve,
         deadline=request.state.start + settings.total_timeout_s,
         attempts=request.state.attempts,
         request_id=request.state.request_id,
+        redacted_messages=redacted_messages,
+        redacted_params=redacted_params,
     )
 
     data = result.data
@@ -329,6 +353,16 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     if result.truncated:
         log["truncated"] = True
         request.state.extra_headers["x-gateway-truncated"] = "context_window"
+    log["output_cap"] = result.output_cap
+    if result.capped:
+        log["output_capped"] = True
+        request.state.extra_headers["x-gateway-output-capped"] = "default_max_output_tokens"
+
+    if result.redacted:
+        # Counts only: the placeholder -> value mapping never leaves request memory.
+        log["pii_redacted"] = dict(redactor.counts)
+        if redactor.active:
+            log.update(redactor.restore_response(data).as_log())
 
     log["upstream_model"] = data.get("model") if isinstance(data.get("model"), str) else provider.model
     usage = data.get("usage") or {}

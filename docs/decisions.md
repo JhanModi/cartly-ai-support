@@ -465,12 +465,12 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 
 ## Pending for step 4 (recorded, not built)
 
-### P4.1 Background warm-up at startup
+### P4.1 Background warm-up at startup (done: D4a.4)
 - **Context:** after an Ollama restart, the first fast-tier request takes about 3.5–4 s, and 38 s on one cold-disk load (D3.9). That's close to the 45 s total deadline.
 - **Proposal:** at gateway startup, send a 1-token request to each provider that has `keep_alive` in its `extra_body`, as a background task. It must not delay readiness, and a failure is logged, not fatal.
 - **Open:** whether to also re-warm when the breaker closes after an outage.
 
-### P4.2 Return the most complete truncated reply
+### P4.2 Return the most complete truncated reply (done: D4a.5)
 - **Context:** when every provider's reply is cut off by its context window, the router returns the first truncated reply (D3.5).
 - **Proposal:** keep the truncated reply with the most `completion_tokens` (tie: earlier in tier order), and still send `x-gateway-truncated: context_window`.
 
@@ -483,6 +483,175 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Status:** not for step 4. Do it only alongside a stronger fast tier (D3b.10).
 - **Proposal:** label about 60–100 new prompts the same way (`evals.label`, fast-tier output), split them, and use the old 64 rows as the dev set for a `judge_v2` rubric and threshold work. Score once on the new holdout under the same D3b.1 criterion.
 
-### P4.5 Fast tier can run away on multi-step maths
+### P4.5 Fast tier can run away on multi-step maths (done: D4a.1–D4a.3; not a loop, a long answer)
 - **Context:** test row r43 (prorated licence billing) carries the note `[timeout]`. The fast tier hit the 45 s gateway deadline reproducibly, and direct Ollama testing showed long repetitive reasoning even with `reasoning_effort=none`.
 - **Proposal:** a per-tier output cap or a shorter fast-tier timeout so a runaway fails over quickly, plus a black-box test with a slow fake. Needs a measurement first.
+
+## Step 4a: output caps, warm-up, PII redaction
+
+### D4a.1 r43 reproduced: a long answer, not a loop
+- **Context:** P4.5 recorded r43 (prorated licence billing) as a fast-tier runaway with "long repetitive reasoning".
+- **Finding:** sent straight to Ollama with the gateway's payload (`reasoning_effort=none`), r43 produced **3821 completion tokens in 60.4 s (~63 tok/s), `finish_reason=stop`**. The text was a long, step-by-step worked answer: no repetition loop and no hidden reasoning field. With `max_tokens=512` it stopped in 9.2 s, `finish_reason=length`, cut off mid-working.
+  - In the D4a.2 measurement run it went to 4029 tokens and stopped at Ollama's 4096 window (`length`). Same cause: the answer is longer than the deadline allows.
+- **Decision:** P4.5 is solved by an output cap (D4a.2, D4a.3), not by loop detection or a shorter timeout.
+- **Evidence:** reproduction output (step 4a session), `evals/output_lengths.jsonl` row `ollama/r43`.
+
+### D4a.2 Per-provider output caps from each provider's own p95
+- **Context:** without a client max-tokens value the gateway sent no cap, so a reply could run until the window or the 45 s deadline. One shared reserve (512) is too short for groq's reasoning model and unrelated to either model's real lengths.
+- **Measurement:** `uv run python -m evals.output_lengths` sent all 64 routing prompts straight to each provider with the gateway's payload (incl. `extra_body`) and **no** cap. Rows are in `evals/output_lengths.jsonl`. `completion_tokens` includes reasoning tokens.
+
+  | Provider | n | p50 | p90 | **p95** | max | reasoning tokens p50 / p95 / max | finish=length |
+  |---|---|---|---|---|---|---|---|
+  | ollama `qwen3.5:4b` (thinking off) | 64 | 361 | 1067 | **1442** | 4029 | not reported (thinking off) | 2 (r43, r46: hit the 4096 window) |
+  | groq `gpt-oss-120b` (effort low) | 64 | 578 | 1991 | **2133** | 3072 | 14 / 170 / 663 | 3 (r32, r35, r41: all at exactly 3072, see below) |
+
+- **Decision (user: "each set from that provider's own p95 including reasoning tokens"):**
+  - `ollama.default_max_output_tokens = 1442`
+  - `groq.default_max_output_tokens = 2133`
+  - `GATEWAY_DEFAULT_OUTPUT_RESERVE` (512) stays as the fallback for a provider without a value.
+  - Config validation: a positive integer, smaller than `max_context_tokens`.
+- **Groq notes:**
+  - The first run lost 15 of 64 groq rows: 13 to free-tier 429s and 2 to dropped connections. They included the longest prompts (r35, r43, r46), so the first p95 was biased low. `--only-failed` (with 429 backoff) re-measured exactly those 15. All 64 are now in the file; the p95 happened to stay 2133.
+  - Three replies stopped at exactly 3072 completion tokens with **no** cap sent, which points to a Groq-side default output limit. Those three are the top ranks (p95 is rank 61 of 64), so the limit doesn't affect the p95.
+  - Groq answers fast (p50 1.6 s, max 10 s), so its cap is about cost and tail length, not the deadline.
+- **Deadline check:** at the warm-model rate (~63–72 tok/s), 1442 tokens take about 20–23 s, inside the 45 s deadline with room for a failover.
+  - **Caveat:** throughput in this run was bimodal: p10 / p50 / p90 = 23 / 26 / 72 tok/s. The early rows ran at ~72 tok/s; most later rows at ~26 tok/s, while my test suite was running on the same machine. Six ollama replies took over 45 s in this run.
+  - Token counts don't depend on speed, so the caps are sound. The latency numbers from this run are not a measurement of Ollama.
+- **Side effect:** the context guard reserves the cap, so ollama (4096 window) now takes prompts up to about 2650 estimated tokens instead of about 3580 with the old 512 reserve. Longer prompts go to groq. A client that sends its own smaller `max_tokens` still gets the larger prompt budget.
+- **Alternatives:**
+  - one global reserve: rejected, one number can't fit a 4B non-reasoning model and a reasoning model;
+  - p99 or max: would let r43-type answers blow the deadline;
+  - a per-tier cap: the length is a property of the model, not the tier.
+- **Evidence:** the table above. 62/64 ollama replies and 61/64 groq replies finished on their own (`stop`).
+
+### D4a.3 The cap is always sent; hitting it is flagged, not failed over
+- **Decision:**
+  - Every upstream request carries a cap: the client's value, else the provider's `default_max_output_tokens`, else the reserve. The context guard checks `prompt estimate + that cap` per provider.
+  - If the client set no limit and the reply stops exactly at the gateway's cap (`length`, completion tokens = cap), the reply is returned with `x-gateway-output-capped: default_max_output_tokens` and logged as `output_capped: true`. Every request logs `output_cap`.
+  - It is **not** failed over: the next provider would get its own cap, and a 5%-tail answer is better delivered (marked) than retried.
+  - `length` with fewer completion tokens than the cap is still a window cut (`truncated`, D3.5).
+- **Alternatives:** fail over a capped fast reply to premium. This is an open question for the user: it would help r43-type maths, at premium cost and latency.
+- **Evidence:**
+  - `test_output_caps.py`: provider default sent, client wins, each provider its own cap, capped header, guard uses the cap.
+  - `test_params.py`: cap sent under each provider's parameter name.
+
+### D4a.4 Background warm-up (P4.1, done)
+- **Decision:**
+  - A provider with `warmup = true` (ollama) gets one 1-token request (`"hi"`) in a background task started in the lifespan. It uses the same payload shape as real traffic, so `keep_alive` applies.
+  - Startup never awaits it, so `/health` answers at once. Shutdown cancels it.
+  - It logs one `provider_warmup` line with:
+    - `outcome`: `ok`, `timeout`, `error` or `cancelled`;
+    - `latency_ms`;
+    - `error`: the exception class or `http_<status>`, never upstream text.
+  - It catches every exception and never touches the breaker.
+- **Why a flag, not "providers with keep_alive":** explicit, testable, and a provider can warm without `keep_alive`.
+- **Open (unchanged from P4.1):** re-warm when a breaker closes after an outage. Not built.
+- **Evidence:**
+  - `test_warmup_runs_in_background_and_logs_outcome`: with a 2.5 s slow fake, `/health` answers in under 1 s while the warm-up is in flight, then logs `ok` with latency ≥ 2.5 s. Only flagged providers are warmed.
+  - `test_failed_warmup_never_hurts_the_gateway`: a dead port logs `error`, a slow provider `timeout`. The gateway stays healthy and a breaker with threshold 1 stays closed.
+
+### D4a.5 All truncated: return the most complete reply (P4.2, done)
+- **Decision:** when every attempt is cut off by its window, return the reply with the most `completion_tokens` (tie: earlier provider), still with `x-gateway-truncated: context_window`.
+- **Evidence:** `test_window_cut_everywhere_returns_most_complete_reply`, both orders.
+
+### D4a.6 PII detectors: stdlib regex plus validation (`pii_v1`)
+- **Context:** step 4 requires stdlib only. Detectors live in `gateway/pii.py`, versioned by `PII_DETECTORS_VERSION`.
+- **Decision:** six built-in types, applied in this priority (an earlier detector wins an overlap, then the longer span):
+  1. **`SECRET`:** PEM private keys, `gsk_`, `sk-` (incl. `sk-proj-`, `sk-ant-`), `AKIA`/`ASIA`, GitHub `gh?_`/`github_pat_`, Slack `xox?-`, Google `AIza`, JWTs, the token after `Bearer`. These go first, because keys contain digit runs other detectors would split.
+  2. **Custom `[pii]` patterns** (company ids), so they beat the generic types.
+  3. **The generic types:**
+     - `EMAIL`;
+     - `CARD`: 13–19 digits unbroken, 4-4-4-4, or Amex 4-6-5, **Luhn-checked**;
+     - `SSN`: `ddd-dd-dddd`, excluding invalid 000/666/9xx, 00 and 0000;
+     - `IPV4`: valid octets, not after `v`/`version`/`release`/`build`/`ver`, not part of a longer dotted run;
+     - `PHONE`: international `+CC` with 8–15 digits, North American formatted, or a bare 10–15 digit run right after a phone keyword.
+- **Deliberately not matched:**
+  - bare 10-digit runs without phone context (order ids look the same: eval row p26);
+  - unformatted 9-digit SSN-like numbers;
+  - Luhn-invalid card-like numbers (p09);
+  - version strings (p12, p13).
+- **Pre-freeze fix:** the black-box PII test found that an IPv4 at the end of a sentence (`… from 203.0.113.42.`) was missed: the lookahead rejected any following `.`. It now rejects only `.digit`. `tests/blackbox/test_pii.py` found this, not the eval rows, before the freeze commit.
+- **Alternatives:** Presidio (D4a.8); a single big regex (harder to validate per type).
+
+### D4a.7 "Customer #43532" is not redacted by default
+- **Decision:** internal reference numbers (customer, order, ticket, employee ids) are **not** PII by default.
+  - Alone, they identify a record only for someone who already has our database.
+  - Redacting them would also break support-style prompts that need the id.
+  - Teams that disagree add a pattern: `[pii] custom = [{type = "CUSTOMER_ID", pattern = '(?i)\bcustomer\s*#\s*\d+'}]`. There is a commented example in `providers.toml`.
+  - Startup checks each custom pattern: the type must be `UPPER_CASE` and not built in, and the regex must compile and must not match the empty string.
+- **Evidence:** eval rows p35 (Customer #43532) and p36 (employee_id) are negatives; `test_customer_number_is_not_redacted_by_default`, `test_custom_pattern_from_config`.
+
+### D4a.8 Names are not detected; Presidio is the later comparison
+- **Context:** names need NER. Stdlib heuristics such as capitalised words aren't good enough: they would hit product names, places and sentence starts.
+- **Decision:** no NAME detector in `pii_v1`. The eval keeps 7 labelled names and reports them honestly in a "no detector" bucket: **name recall 0/7**. Names therefore reach untrusted providers.
+- **Later:** compare against Microsoft Presidio (spaCy NER + recognisers) on the same `evals/pii.jsonl`, both groups.
+  - It is a heavy dependency (a spaCy model download of hundreds of MB), so it needs the user's approval under the dependency rule.
+  - Its latency per request must be measured.
+
+### D4a.9 Reversible redaction with typed placeholders
+- **Decision:**
+  - **One `Redactor` per request.** Each detected value becomes `[TYPE_n]`, and the same value reuses its placeholder.
+  - **What is redacted:** every message's string content and `text` parts. The `user` param is redacted one-way (`[EMAIL]`), since it is never echoed back.
+  - **The placeholder → value map lives only in that request's memory.** It is never logged: logs get only counts per type (`pii_redacted`). `__repr__` hides values, so a traceback can't print them.
+  - **Restore runs only when an untrusted provider served the reply:**
+    - exact placeholders are restored;
+    - bracketed variants (`[email_1]`, `[EMAIL 1]`, `[ EMAIL-1 ]`) are repaired and counted as `pii_mangled_restored`;
+    - still-visible bare forms (`EMAIL_1`) are left alone and counted as `pii_mangled_unrestored`, because guessing could insert the wrong value;
+    - placeholders that never came back are counted as `pii_absent`.
+  - **Placeholder-shaped text the user typed is reserved first.** With a literal `[EMAIL_1]` in the prompt, the gateway's first email becomes `[EMAIL_2]`, so the user's text is never "restored" into an address.
+- **Alternatives:**
+  - one-way redaction for requests: the client would get `[EMAIL]` back in answers, which is unusable for drafting replies;
+  - format-preserving fake values: models handle them naturally, but restore is ambiguous when the model edits them.
+- **Evidence:** `test_pii.py`:
+  - an untrusted provider never sees raw values, and the client gets the originals;
+  - the same value gets the same placeholder;
+  - every message and text part is redacted;
+  - mangled, unrestored and absent counts;
+  - a literal placeholder in the prompt.
+
+### D4a.10 Trust per provider, default untrusted
+- **Decision:**
+  - `trusted` in `providers.toml`, **default `false`**, so a provider added without thinking about it gets redacted text (fail-safe).
+  - ollama is `trusted = true` (local); groq is `trusted = false`.
+  - The llm_judge follows the same rule: an untrusted judge provider gets redacted messages.
+  - Failover re-decides per attempt: a trusted fallback gets the original, an untrusted one the redacted copy.
+  - Startup logs a `pii_redaction` line listing trusted and untrusted providers.
+- **Evidence:**
+  - `test_pii.py`: a trusted provider gets the original; failover both ways; an untrusted judge.
+  - `test_config.py`: a non-bool `trusted` or `warmup` refuses to start.
+
+### D4a.11 Logs are always redacted
+- **Decision:** every log line goes through one-way redaction (`[EMAIL]`) with the configured detectors, whatever the provider's trust. That covers all fields and keys, including `upstream_error` and the new `unhandled_exception` traceback line. Logs live longer and are read by more people than a request.
+- **Evidence:** `test_logs_never_contain_raw_pii`. Fake upstream errors from both providers echo an email, card, SSN and key, and the whole gateway log is scanned for raw values.
+
+### D4a.12 PII eval and holdout procedure
+- **Decision (user):**
+  1. `evals/pii.jsonl` (42 rows by me, `"source": "claude"`) was committed **before any detector code** (`eb228b4`).
+  2. The detectors are frozen in the step 4a commit (`pii_v1`). Then work stops.
+  3. The user appends their own rows with `"source": "user"`. That is the out-of-sample set.
+  4. `uv run python -m evals.pii --final` scores it **once**.
+     - It requires a clean commit of `gateway/pii.py` and a detector fingerprint (version + source hash + custom patterns) not already scored.
+     - It appends the run to `evals/pii_runs.jsonl`.
+     - `--force` re-runs are allowed and logged as forced.
+  5. Any detector change after seeing out-of-sample results is a new `PII_DETECTORS_VERSION`, recorded here.
+- **Report:**
+  - precision and recall per type for each group separately (strict: exact span and type);
+  - a Wilson 95% interval on recall;
+  - a "covered" column: redacted under any type, the privacy view;
+  - every miss, boundary error, wrong type and false positive;
+  - types with no detector, shown at recall 0.
+- **In-sample result (`pii_v1`, 42 rows, 45 entities):**
+  - SECRET 9/9, EMAIL 7/7, CARD 4/4, SSN 2/2, IPV4 5/5, PHONE 11/11.
+  - 0 false positives; all 14 negative rows clean.
+  - NAME 0/7, so overall 38/45 = 84.4% including names.
+  - **This number means little.** I wrote these rows, then wrote the detectors with the rows in view. The out-of-sample group is the real measurement.
+
+## Pending for step 5 (recorded, not built)
+
+### P5.1 The cache stores redacted responses only
+- **Decision (user):** the response cache must store responses in **redacted** form (placeholders) and restore placeholders per request, from that request's own mapping. It must never store restored PII.
+- **Note:** the cache key must be built from the redacted request too.
+
+### P5.2 Streaming: placeholders split across chunks
+- **Decision (user):** if streaming is ever added, a placeholder can arrive split across chunks (`[EMA` + `IL_1]`).
+- **Note:** restore will need a small hold-back buffer for a possibly incomplete `[…` at the end of each chunk.

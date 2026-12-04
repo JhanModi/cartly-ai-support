@@ -38,7 +38,8 @@ Design decisions and the experiments behind them are in [docs/decisions.md](docs
 | `x-gateway-attempts` | chat requests only: each provider tried and its result, e.g. `groq:503,ollama:200` |
 | `x-gateway-route` | how the tier was chosen: `fast:explicit`, `premium:explicit`, or `auto>{tier}:{router}/{reason}`, e.g. `auto>premium:llm_judge/verdict` |
 | `x-gateway-degraded` | `true` when a `premium` request was served by a fast-class provider |
-| `x-gateway-truncated` | `context_window` when the reply was cut off by a context window and no provider did better |
+| `x-gateway-truncated` | `context_window` when the reply was cut off by a context window and no provider did better (the most complete cut-off reply is returned) |
+| `x-gateway-output-capped` | `default_max_output_tokens` when the client sent no max tokens and the reply stopped at the gateway's output cap |
 | `Retry-After` | on an all-failed 503, when every tried provider has a known wait |
 
 Attempt results are an HTTP status or one of:
@@ -89,15 +90,62 @@ Upstream error messages are **never** returned to clients. They are logged with 
     premium, which costs money but not quality.
 - **Context-window guard:**
   - The gateway estimates prompt tokens: ASCII chars ÷ 4, each non-ASCII char counted as 1 token, plus a small per-message overhead.
-  - It adds a reply reserve: the client's max tokens, or `GATEWAY_DEFAULT_OUTPUT_RESERVE`.
+  - It adds that provider's output cap (see below).
   - Providers whose `max_context_tokens` is too small are skipped (`too_long`).
   - An upstream context-length error also fails over as `too_long`.
   - If nothing fits, the client gets 400 `context_length_exceeded`.
 - **Truncation:**
   - A reply with `finish_reason: "length"` and fewer completion tokens than the client allowed was cut off by the context window. Ollama does this silently: 3774 prompt + 322 completion = 4096.
   - That attempt is marked `truncated` and the next provider is tried.
-  - If none does better, the truncated reply is returned with `x-gateway-truncated: context_window`.
+  - If none does better, the truncated reply with the most completion tokens is returned (tie: the
+    earlier provider) with `x-gateway-truncated: context_window`.
   - Window skips and truncations don't count as breaker failures.
+- **Output cap (always sent):** every upstream request carries a max-tokens value: the client's,
+  else the provider's `default_max_output_tokens`, else `GATEWAY_DEFAULT_OUTPUT_RESERVE`.
+  - Without it, a long answer from the local model can run past the 45 s deadline (decision D4a.1).
+  - When the client sent no limit and the reply stops at the cap (`finish_reason: "length"`,
+    completion tokens = cap), the reply is returned as is with `x-gateway-output-capped:
+    default_max_output_tokens`. It is not failed over: another model would have the same limit.
+  - Hitting the client's own limit is normal and gets no header.
+
+## PII redaction
+- **Trust per provider** (`trusted` in `providers.toml`, default `false`):
+  - Untrusted providers (groq) only ever receive redacted text: every message's text and the
+    `user` param. So does the llm_judge, if its provider is untrusted.
+  - Trusted providers (local ollama) get the original.
+- **Reversible placeholders:** each detected value becomes a typed placeholder, e.g. `[EMAIL_1]`,
+  `[PHONE_2]`. The same value gets the same placeholder within a request. After an untrusted provider
+  replies, the placeholders in its reply are swapped back to the client's own values.
+  - The placeholder → value mapping lives only in that request's memory. It is never logged,
+    cached or shared between requests.
+  - Placeholder-shaped text the user typed (a literal `[EMAIL_1]`) is never restored into a value:
+    the gateway numbers its own placeholders above it.
+  - Mangled placeholders are counted and logged: `[email_1]` or `[EMAIL 1]` are repaired
+    (`pii_mangled_restored`); a bare `EMAIL_1` is left alone (`pii_mangled_unrestored`); dropped
+    ones are `pii_absent`.
+- **Built-in detectors** (stdlib regex + validation, `gateway/pii.py`): `SECRET` (API keys and tokens:
+  `gsk_`, `sk-…`, `AKIA…`, GitHub, Slack, Google, JWT, Bearer, PEM private keys), `EMAIL`, `CARD`
+  (Luhn-checked), `SSN` (US, invalid ranges excluded), `IPV4` (not after "version"/"v"), `PHONE`
+  (international `+CC…`, North American formats, or digits right after a phone keyword).
+- **Not detected:** personal names (no NER), street addresses, and internal ids such as
+  `Customer #43532`, which aren't redacted by default. Add company patterns under `[pii] custom`
+  in `providers.toml`.
+- **Logs are always redacted** (one-way `[EMAIL]`), for every provider, including upstream error
+  text and tracebacks.
+
+### PII eval
+```
+uv run python -m evals.pii           # in-sample rows
+uv run python -m evals.pii --final   # also the out-of-sample rows (source "user"), once
+```
+- `evals/pii.jsonl`: rows of `{"id", "source", "text", "entities": [{"type", "value", "occurrence"?}], "note"}`;
+  `"entities": []` marks a negative row.
+- Reports precision and recall per type (Wilson 95% interval on recall) and "covered" (redacted under
+  any type), for in-sample rows and out-of-sample rows (`"source": "user"`) separately. It lists every miss,
+  boundary error, wrong type and false positive. Types with no detector (e.g. `NAME`) are shown with recall 0.
+- Custom `[pii]` patterns are read from `providers.toml` (`--providers-file` for another).
+- **Holdout discipline:** out-of-sample rows are scored only with `--final`, from a committed
+  `gateway/pii.py`, once per detector fingerprint. Each run is appended to `evals/pii_runs.jsonl`.
 
 ### Routing eval
 ```
@@ -145,6 +193,9 @@ max_tokens_param = "max_completion_tokens"   # or "max_tokens"
 timeout_s = 30
 quality = "premium"                   # "fast" or "premium"
 max_context_tokens = 131072           # optional context-window guard
+default_max_output_tokens = 2048      # optional output cap when the client sends none
+trusted = false                       # optional, default false: gets PII-redacted text
+warmup = false                        # optional: background 1-token request at startup
 
 [providers.extra_body]                # optional, merged last: wins over client params
 reasoning_effort = "low"
@@ -155,13 +206,20 @@ providers = ["ollama", "groq"]        # ordered; failover stays within the list
 [tiers.premium]
 providers = ["groq", "ollama"]
 allow_degraded = true                 # false: never serve premium from a fast provider
+
+[pii]                                 # optional company-specific detectors (Python regex)
+custom = [{type = "CUSTOMER_ID", pattern = '(?i)\bcustomer\s*#\s*\d+'}]
 ```
 
 The default config has two providers:
 - **groq**: premium, `openai/gpt-oss-120b`, 131072-token window, `reasoning_effort = "low"`.
 - **ollama**: fast, `http://127.0.0.1:11434/v1`, `qwen3.5:4b`, 4096-token window (Ollama's runtime context, not the model card's).
   `reasoning_effort = "none"` turns thinking off, and `keep_alive = -1` keeps the model loaded.
-  Free the memory with `ollama stop qwen3.5:4b`.
+  Free the memory with `ollama stop qwen3.5:4b`. `trusted = true` (local: gets original text) and
+  `warmup = true`: at startup a background 1-token request loads the model, logged as `provider_warmup`
+  with `outcome` (`ok`, `timeout`, `error`, `cancelled`) and `latency_ms`. It never delays startup or
+  `/health`, never fails the gateway and never touches the breaker.
+- Both have a `default_max_output_tokens` set from their own measured p95 reply length (D4a.2).
 
 Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhost` may resolve to IPv6 first.
 
@@ -178,7 +236,7 @@ Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhos
 | `GATEWAY_TOTAL_TIMEOUT_S` | 45 | deadline across all attempts of one request |
 | `GATEWAY_BREAKER_THRESHOLD` | 3 | consecutive failures that open a provider's breaker |
 | `GATEWAY_BREAKER_COOLDOWN_S` | 30 | how long an opened breaker skips the provider |
-| `GATEWAY_DEFAULT_OUTPUT_RESERVE` | 512 | reply tokens reserved by the context guard when the client sets no max tokens |
+| `GATEWAY_DEFAULT_OUTPUT_RESERVE` | 512 | output cap for a provider without `default_max_output_tokens`, when the client sets no max tokens |
 | `GATEWAY_AUTO_ROUTER` | `always_premium` | router for `model="auto"`: `always_premium`, `always_fast`, `rules_v1`, `rules_v2`, `llm_judge` |
 | `GATEWAY_JUDGE_TIMEOUT_MS` | 1000 | llm_judge time budget; on timeout the request goes premium |
 | `GATEWAY_JUDGE_PROVIDER` | first fast-class provider of the fast tier | provider the llm_judge asks |
@@ -210,21 +268,25 @@ Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhos
 One JSON line per request on stdout (`"event": "request"`):
 `request_id, provider, requested_model, tier, auto_router, route_reason, upstream_model, status,
 latency_ms, est_prompt_tokens, prompt_tokens, completion_tokens, reasoning_tokens, degraded,
-attempts[{provider, status, latency_ms, upstream_error}]`, plus `ignored_params`, `truncated`,
-`judge_outcome` / `judge_ms` / `judge_error` and `error_code` when relevant. Separate lines are written for `providers_disabled` (WARNING,
-at startup) and `upstream_auth_failed` (ERROR).
+attempts[{provider, status, latency_ms, upstream_error}], output_cap`, plus `ignored_params`, `truncated`,
+`output_capped`, `judge_outcome` / `judge_ms` / `judge_error`, the PII counts (`pii_redacted` per type,
+`pii_restored`, `pii_mangled_restored`, `pii_mangled_unrestored`, `pii_absent`) and `error_code` when
+relevant. Separate lines are written for `providers_disabled` (WARNING, at startup), `auto_router` and
+`pii_redaction` (startup: trusted/untrusted providers, custom types), `provider_warmup`,
+`upstream_auth_failed` (ERROR) and `unhandled_exception` (ERROR, redacted traceback).
 
-> **PII warning:** `upstream_error` holds the provider's raw error text, which can echo parts of
-> the user's prompt. **Step 4 (PII redaction) must cover log lines too**, not just requests and
-> responses.
+**Every log line is PII-redacted** (one-way, `[EMAIL]`), whatever the provider's trust.
+Placeholder mappings are never logged.
 
 ## Layout
 ```
 gateway/         the service (FastAPI + httpx); routing.py = token estimate + rules_v1/v2,
-                 judge.py = llm_judge, auto_routers.py = GATEWAY_AUTO_ROUTER dispatch
+                 judge.py = llm_judge, auto_routers.py = GATEWAY_AUTO_ROUTER dispatch,
+                 pii.py = detectors + reversible redaction, warmup.py = startup warm-up
 fake_provider/   controllable fake OpenAI endpoint used by the tests
 examples/        quickstart using the official openai SDK
-evals/           routing eval (routing.jsonl, routing.py, split.py, label.py, test_runs.jsonl)
+evals/           routing eval (routing.jsonl, routing.py, split.py, label.py, test_runs.jsonl),
+                 PII eval (pii.jsonl, pii.py, pii_runs.jsonl), output_lengths.py (+ .jsonl)
 docs/            decisions.md: one entry per design decision
 tests/blackbox/  tests that only talk HTTP to the running processes
 providers.toml   providers and tiers

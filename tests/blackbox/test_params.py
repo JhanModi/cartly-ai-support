@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import B_EXTRA_BODY
+from conftest import B_EXTRA_BODY, DEFAULT_OUTPUT_RESERVE
 from helpers import assert_error_shape, chat_body
 
 CLIENT_VARIANTS = [
@@ -46,11 +46,17 @@ def test_conflicting_max_tokens_is_rejected(client, fake_a):
     assert fake_a.request_count() == 0
 
 
-def test_no_max_tokens_sends_neither(client, fake_a):
+def test_no_max_tokens_sends_the_output_cap_under_each_providers_name(client, fake_a, fake_b):
+    # Step 4a (P4.5): the gateway always sends a cap. Neither test provider sets
+    # default_max_output_tokens, so the fallback GATEWAY_DEFAULT_OUTPUT_RESERVE applies.
     client.post("/v1/chat/completions", json=chat_body())
     body = fake_a.last_request()["body"]
-    assert "max_tokens" not in body
-    assert "max_completion_tokens" not in body
+    assert body["max_tokens"] == DEFAULT_OUTPUT_RESERVE and "max_completion_tokens" not in body
+
+    fake_a.configure(fail_status=503)
+    client.post("/v1/chat/completions", json=chat_body())
+    body = fake_b.last_request()["body"]
+    assert body["max_completion_tokens"] == DEFAULT_OUTPUT_RESERVE and "max_tokens" not in body
 
 
 def test_extra_body_arrives_and_overrides_client_values(client, fake_a, fake_b):

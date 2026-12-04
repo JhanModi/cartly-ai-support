@@ -66,6 +66,10 @@ def _run_gateway_expecting_failure(toml_path, extra_env=None) -> str:
         (lambda p: p.update(name="Bad Name"), "name must match"),
         (lambda p: p.update(extra_body={"model": "x"}), "extra_body may not set"),
         (lambda p: p.pop("api_key_env"), "api_key_env is required"),
+        (lambda p: p.update(default_max_output_tokens=0), "default_max_output_tokens must be a positive"),
+        (lambda p: p.update(default_max_output_tokens=8000), "smaller than max_context_tokens"),
+        (lambda p: p.update(trusted="yes"), "trusted must be true or false"),
+        (lambda p: p.update(warmup=1), "warmup must be true or false"),
     ],
 )
 def test_invalid_provider_config_refuses_to_start(tmp_path, mutate, expected):
@@ -123,4 +127,21 @@ def test_missing_quality_refuses_to_start(tmp_path):
 def test_invalid_router_settings_refuse_to_start(tmp_path, env, expected):
     p = provider_b("http://127.0.0.1:1")
     out = _run_gateway_expecting_failure(write_providers_toml(tmp_path / "p.toml", [p]), env)
+    assert expected in out
+
+
+@pytest.mark.parametrize(
+    "pii, expected",
+    [
+        ({"custom": [{"type": "customer_id", "pattern": "x"}]}, "type must match"),
+        ({"custom": [{"type": "EMAIL", "pattern": "x"}]}, "is built in"),
+        ({"custom": [{"type": "CUSTOMER_ID", "pattern": "(unclosed"}]}, "invalid regex"),
+        ({"custom": [{"type": "CUSTOMER_ID", "pattern": "a*"}]}, "matches the empty string"),
+        ({"custom": [{"type": "CUSTOMER_ID"}]}, "exactly the keys type and pattern"),
+        ({"patterns": []}, "unknown keys in [pii]"),
+    ],
+)
+def test_invalid_pii_config_refuses_to_start(tmp_path, pii, expected):
+    p = provider_b("http://127.0.0.1:1")
+    out = _run_gateway_expecting_failure(write_providers_toml(tmp_path / "p.toml", [p], pii=pii))
     assert expected in out

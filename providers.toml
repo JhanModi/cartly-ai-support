@@ -8,7 +8,13 @@
 #   max_tokens_param  "max_tokens" or "max_completion_tokens"
 #   timeout_s         per-attempt timeout (also capped by GATEWAY_TOTAL_TIMEOUT_S)
 #   quality           "fast" or "premium" (premium served by fast = degraded)
-#   max_context_tokens  optional; requests that can't fit (prompt + reply reserve) skip it
+#   max_context_tokens  optional; requests that can't fit (prompt + output cap) skip it
+#   default_max_output_tokens  optional; output cap sent when the client sends no max tokens
+#                     (else GATEWAY_DEFAULT_OUTPUT_RESERVE). Set from this provider's own
+#                     measured p95 incl. reasoning tokens: docs/decisions.md D4a.2
+#   trusted           optional, default false. false = requests are PII-redacted before
+#                     they reach this provider (placeholders restored for the client)
+#   warmup            optional, default false. true = one background 1-token request at startup
 #   [providers.extra_body]  optional; merged into the upstream request last,
 #                           so these values win over client params
 
@@ -21,6 +27,8 @@ max_tokens_param = "max_completion_tokens"
 timeout_s = 30
 quality = "premium"
 max_context_tokens = 131072   # Groq /models: context_window for openai/gpt-oss-120b
+default_max_output_tokens = 2133   # p95 of 64 measured replies, incl. reasoning (D4a.2)
+trusted = false   # third-party API: only ever sees redacted text
 
 [providers.extra_body]
 # Lowest effort Groq accepts for gpt-oss ("low" | "medium" | "high").
@@ -37,6 +45,9 @@ timeout_s = 60
 quality = "fast"
 # Ollama's runtime context (`ollama ps`), not the model card's 262144.
 max_context_tokens = 4096
+default_max_output_tokens = 1442   # p95 of 64 measured replies (D4a.2)
+trusted = true    # runs on this machine: gets the original text
+warmup = true     # load the model at gateway startup instead of on the first request
 
 [providers.extra_body]
 # Disables qwen3.5 thinking via Ollama's OpenAI endpoint ("think = false" does not).
@@ -51,3 +62,13 @@ providers = ["ollama", "groq"]
 [tiers.premium]
 providers = ["groq", "ollama"]
 allow_degraded = true   # false: never serve premium from a fast-class provider
+
+# PII redaction (applies to untrusted providers and to all logs). Built-in types:
+# SECRET, EMAIL, CARD, SSN, IPV4, PHONE. Add company-specific ids here; each pattern is a
+# Python regex, checked at startup. Not on by default: "Customer #43532" is an internal
+# reference, not personal data, unless you decide otherwise (docs/decisions.md D4a.7).
+# [pii]
+# custom = [
+#   {type = "CUSTOMER_ID", pattern = '(?i)\bcustomer\s*#\s*\d+'},
+#   {type = "EMPLOYEE_ID", pattern = '\bEMP-\d{5}\b'},
+# ]

@@ -38,6 +38,7 @@ async def decide(
     client: httpx.AsyncClient,
     breakers: dict[str, CircuitBreaker],
     deadline: float,
+    redacted_messages: list[dict] | None = None,
 ) -> AutoDecision:
     if router == "rules_v1":
         d = classify(messages)
@@ -64,5 +65,7 @@ async def decide(
     else:
         remaining = deadline - time.monotonic()
         timeout_s = min(settings.judge_timeout_ms / 1000, remaining)
-        result = await judge(client, provider, messages, timeout_s)
+        # Same trust rule as serving: an untrusted judge only ever sees redacted text.
+        judged = redacted_messages if (not provider.trusted and redacted_messages is not None) else messages
+        result = await judge(client, provider, judged, timeout_s)
     return AutoDecision(result.tier, router, result.outcome, est, result)

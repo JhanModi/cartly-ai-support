@@ -196,15 +196,18 @@ def test_window_cut_reply_fails_over(client, gateway, fake_a, fake_b):
     assert resp.json()["choices"][0]["finish_reason"] == "stop"
 
 
-def test_window_cut_everywhere_returns_truncated_reply(client, fake_a, fake_b):
-    fake_a.configure(truncate_at=5)
-    fake_b.configure(truncate_at=7)
+@pytest.mark.parametrize(("a_at", "b_at", "winner"), [(50, 20, "a"), (20, 50, "b")])
+def test_window_cut_everywhere_returns_most_complete_reply(client, fake_a, fake_b, a_at, b_at, winner):
+    # P4.2 (step 4a): the truncated reply with the most completion tokens wins, whatever the order.
+    fake_a.configure(truncate_at=a_at)
+    fake_b.configure(truncate_at=b_at)
     resp = _post(client, max_tokens=100)
     assert resp.status_code == 200
     assert resp.headers["x-gateway-attempts"] == "a:truncated,b:truncated"
     assert resp.headers["x-gateway-truncated"] == "context_window"
-    assert resp.headers["x-gateway-provider"] == "a"  # first truncated reply is kept
+    assert resp.headers["x-gateway-provider"] == winner
     assert resp.json()["choices"][0]["finish_reason"] == "length"
+    assert resp.json()["usage"]["completion_tokens"] == max(a_at, b_at)
 
 
 def test_length_stop_at_client_limit_is_not_truncation(client, fake_a):

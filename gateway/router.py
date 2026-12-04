@@ -46,8 +46,8 @@ class Attempt:
     provider: str
     result: str  # HTTP status as str, or one of the constants above
     latency_ms: int = 0
-    # TODO(step 4, PII redaction): upstream error text can echo parts of the
-    # user's prompt. Redaction must cover log lines too, including this field.
+    # Upstream error text can echo parts of the prompt. It is only ever logged, and
+    # every log line passes through PII redaction (gateway.logs, step 4a).
     upstream_error: str | None = None
 
     def log_dict(self) -> dict:
@@ -62,12 +62,43 @@ class RouteResult:
     data: dict[str, Any]
     provider: ProviderConfig
     truncated: bool = False
+    capped: bool = False      # gateway-applied output cap (client sent none) was hit
+    output_cap: int = 0       # max tokens sent to the serving provider
+    redacted: bool = False    # the serving provider got the PII-redacted request
 
 
 @dataclass
 class _Truncated:
     data: dict[str, Any]
     provider: ProviderConfig
+    completion_tokens: int
+    cap: int
+    redacted: bool
+
+
+def output_cap(provider: ProviderConfig, client_max_tokens: int | None, fallback: int) -> int:
+    """Max output tokens sent to a provider: the client's value, else the provider's
+    default_max_output_tokens, else GATEWAY_DEFAULT_OUTPUT_RESERVE. Always sent, so the
+    context guard's prompt + cap estimate is guaranteed (P4.5)."""
+    if client_max_tokens is not None:
+        return client_max_tokens
+    if provider.default_max_output_tokens is not None:
+        return provider.default_max_output_tokens
+    return fallback
+
+
+def _completion_tokens(data: dict[str, Any]) -> int:
+    usage = data.get("usage")
+    n = usage.get("completion_tokens") if isinstance(usage, dict) else None
+    return n if isinstance(n, int) else 0
+
+
+def _hit_cap(data: dict[str, Any], cap: int) -> bool:
+    choices = data.get("choices") or []
+    return (
+        bool(choices) and isinstance(choices[0], dict)
+        and choices[0].get("finish_reason") == "length" and _completion_tokens(data) >= cap
+    )
 
 
 def build_payload(
@@ -171,22 +202,26 @@ async def route(
     params: dict[str, Any],
     max_tokens: int | None,
     est_prompt_tokens: int,
-    output_reserve: int,
+    fallback_output_tokens: int,
     deadline: float,
     attempts: list[Attempt],
     request_id: str,
+    redacted_messages: list[dict] | None = None,
+    redacted_params: dict[str, Any] | None = None,
 ) -> RouteResult:
     """Try providers in order. Appends to `attempts` as it goes.
 
-    Returns the first good response; a window-truncated response only if no
-    provider does better. Raises GatewayError for a non-retryable client error,
-    400 context_length_exceeded if nothing fits, or 503 all_providers_failed.
+    Untrusted providers get `redacted_messages` / `redacted_params` (when given);
+    trusted providers get the originals. Returns the first good response; a
+    window-truncated response only if no provider does better (the most complete
+    one). Raises GatewayError for a non-retryable client error, 400
+    context_length_exceeded if nothing fits, or 503 all_providers_failed.
     """
-    needed = est_prompt_tokens + output_reserve
     truncated: _Truncated | None = None
 
     for provider in providers:
-        if provider.max_context_tokens is not None and needed > provider.max_context_tokens:
+        cap = output_cap(provider, max_tokens, fallback_output_tokens)
+        if provider.max_context_tokens is not None and est_prompt_tokens + cap > provider.max_context_tokens:
             attempts.append(Attempt(provider.name, TOO_LONG))
             continue
 
@@ -200,12 +235,16 @@ async def route(
             breaker.release()
             break
 
+        redact = not provider.trusted and redacted_messages is not None
+        send_messages = redacted_messages if redact else messages
+        send_params = redacted_params if (redact and redacted_params is not None) else params
+
         attempt = Attempt(provider.name, "")
         attempts.append(attempt)
         try:
             data = await _attempt(
                 client, provider, breaker, attempt,
-                build_payload(provider, messages, params, max_tokens),
+                build_payload(provider, send_messages, send_params, cap),
                 min(provider.timeout_s, remaining), request_id,
             )
         finally:
@@ -213,15 +252,21 @@ async def route(
 
         if data is None:
             continue
-        if _is_window_cut(data, output_reserve):
+        if _is_window_cut(data, cap):
             attempt.result = TRUNCATED
-            if truncated is None:
-                truncated = _Truncated(data, provider)
+            n = _completion_tokens(data)
+            # P4.2: keep the most complete cut-off reply (ties: earlier in tier order).
+            if truncated is None or n > truncated.completion_tokens:
+                truncated = _Truncated(data, provider, n, cap, redact)
             continue
-        return RouteResult(data=data, provider=provider)
+        return RouteResult(
+            data=data, provider=provider, output_cap=cap, redacted=redact,
+            capped=max_tokens is None and _hit_cap(data, cap),
+        )
 
     if truncated is not None:
-        return RouteResult(data=truncated.data, provider=truncated.provider, truncated=True)
+        return RouteResult(data=truncated.data, provider=truncated.provider, truncated=True,
+                           output_cap=truncated.cap, redacted=truncated.redacted)
 
     if attempts and all(a.result == TOO_LONG for a in attempts):
         raise context_length_error()

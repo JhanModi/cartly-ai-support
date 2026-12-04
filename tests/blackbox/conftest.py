@@ -177,6 +177,8 @@ def _toml_value(v: Any) -> str:
         return json.dumps(v)  # JSON string escaping is valid TOML basic-string syntax
     if isinstance(v, list):
         return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):  # inline table
+        return "{" + ", ".join(f"{k} = {_toml_value(x)}" for k, x in v.items()) + "}"
     raise TypeError(f"unsupported TOML value: {v!r}")
 
 
@@ -185,7 +187,9 @@ def default_tiers(providers: list[dict]) -> dict:
     return {"fast": {"providers": names}, "premium": {"providers": names}}
 
 
-def write_providers_toml(path: Path, providers: list[dict], tiers: dict | None = None) -> Path:
+def write_providers_toml(
+    path: Path, providers: list[dict], tiers: dict | None = None, pii: dict | None = None
+) -> Path:
     out = []
     for p in providers:
         out.append("[[providers]]")
@@ -200,6 +204,11 @@ def write_providers_toml(path: Path, providers: list[dict], tiers: dict | None =
     for name, tier in (tiers if tiers is not None else default_tiers(providers)).items():
         out.append(f"[tiers.{name}]")
         for k, v in tier.items():
+            out.append(f"{k} = {_toml_value(v)}")
+        out.append("")
+    if pii is not None:
+        out.append("[pii]")
+        for k, v in pii.items():
             out.append(f"{k} = {_toml_value(v)}")
         out.append("")
     path.write_text("\n".join(out), encoding="utf-8")
@@ -223,8 +232,9 @@ def start_gateway(
     providers: list[dict],
     env: dict[str, str] | None = None,
     tiers: dict | None = None,
+    pii: dict | None = None,
 ) -> Service:
-    toml_path = write_providers_toml(tmp_dir / "providers.toml", providers, tiers)
+    toml_path = write_providers_toml(tmp_dir / "providers.toml", providers, tiers, pii)
     overrides = {"GATEWAY_PROVIDERS_FILE": str(toml_path), **(env or {})}
     return start_service(
         "gateway.app:app", overrides, tmp_dir / "gateway.log", drop_env=GATEWAY_ENV_VARS
@@ -322,6 +332,7 @@ def provider_a(url: str, **over) -> dict:
         "timeout_s": PROVIDER_TIMEOUT_S,
         "quality": "fast",
         "max_context_tokens": A_CONTEXT_TOKENS,
+        "trusted": True,  # like a local model: gets the original text
         **over,
     }
 
@@ -337,6 +348,7 @@ def provider_b(url: str, **over) -> dict:
         "quality": "premium",
         "max_context_tokens": B_CONTEXT_TOKENS,
         "extra_body": B_EXTRA_BODY,
+        # no "trusted" key: the default (false) applies, so b gets redacted text
         **over,
     }
 
