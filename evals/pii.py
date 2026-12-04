@@ -229,8 +229,14 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
+def normalize_newlines(text: str) -> str:
+    """CRLF / CR -> LF, so a checkout's line endings can't change a fingerprint."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def fingerprint(custom: tuple[tuple[str, str], ...]) -> str:
-    desc = json.dumps({"source": inspect.getsource(pii_mod), "custom": list(custom)}, sort_keys=True)
+    source = normalize_newlines(inspect.getsource(pii_mod))
+    desc = json.dumps({"source": source, "custom": list(custom)}, sort_keys=True)
     return f"{PII_DETECTORS_VERSION}:{_sha(desc)}"
 
 

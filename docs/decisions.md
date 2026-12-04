@@ -648,6 +648,17 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - NAME 0/7, so overall 38/45 = 84.4% including names.
   - **This number means little.** I wrote these rows, then wrote the detectors with the rows in view. The out-of-sample group is the real measurement.
 
+### D4a.13 Detector fingerprint ignores line endings
+- **Context:** `evals/pii.py` fingerprints `gateway/pii.py`'s source text. With `core.autocrlf`, a checkout could rewrite the file with CRLF line endings. That would change the fingerprint with no detector change, and a repeat `--final` run would get past the once-only check.
+- **Decision (user):** before the out-of-sample run:
+  - the fingerprint hashes the source with line endings normalized to LF;
+  - a new `.gitattributes` keeps `*.py` LF in every checkout (`*.py text eol=lf`).
+  - No detector changes. `PII_DETECTORS_VERSION` stays `pii_v1`.
+- **Evidence:**
+  - The fingerprint is unchanged by the fix (`pii_v1:25a0b95ad82a` before and after).
+  - The same source with CRLF line endings gives the same fingerprint.
+  - `git add --renormalize .` changed no file: every `.py` was already LF.
+
 ## Pending for step 5 (recorded, not built)
 
 ### P5.1 The cache stores redacted responses only
