@@ -874,3 +874,75 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - Five Cartly drafts with Gemini alone stated only facts from the records and policy and made no promises. Victor's injection email was refused with no lookups.
   - A burst of 6 drafts through the real gateway: Groq 429s failed over to Gemini, including mid-draft. When both were limited, Cartly showed the friendly message. The local model was never used.
 - **Known limit (open):** Gemini's free tier for `gemini-3.6-flash` is **20 requests per day** (from the 429 body: `generate_content_free_tier_requests, limit: 20`). One draft takes 2–4 requests, so Gemini covers roughly 5–10 overflow drafts a day. Each model has its own quota, so a model with a larger daily allowance could be swapped in after checking AI Studio's rate-limit page.
+
+## Cartly Support, phase 3: takes action, with approval
+
+### C3.1 Groq gpt-oss-20b as the third premium provider
+- **Context:** Gemini's free tier for `gemini-3.6-flash` is only 20 requests a day (C2.11), so when Groq's 120b model is rate-limited the overflow runs out quickly.
+- **Decision (user approved):**
+  - Provider `groq-20b`: same Groq key, model `openai/gpt-oss-20b`, `max_completion_tokens`, `max_context_tokens = 131072`, `trusted = false`, `reasoning_effort = "low"`.
+  - Premium order: `groq`, `gemini`, `groq-20b`, still with `allow_degraded = false`.
+  - **`default_max_output_tokens = 2133` is PROVISIONAL**, copied from the 120b's measured p95 (D4a.2) and not measured on the 20b.
+- **Alternatives:** a third vendor (another key and another API's quirks); more Gemini models (each has a small daily quota, and the faster ones are already used up, see C3.2).
+- **Evidence:** Groq's limits are per model. gpt-oss-20b has its own 1000 requests/day and 8000 tokens/minute bucket, so it is real extra capacity, not a share of the 120b's.
+
+### C3.2 Gemini stays on gemini-3.6-flash
+- **Context:** we checked whether another free Gemini Flash model has a larger daily allowance.
+- **Decision:** keep `gemini-3.6-flash`.
+- **Alternatives (live, 2026-12-04, one tool-call request each):**
+  - `gemini-3.8-flash`: about 30 s, plus a 503;
+  - `gemini-3.7-flash`: 39 s;
+  - `gemini-flash-latest`: 50 s;
+  - `gemini-3-flash-preview`: 7 s;
+  - `gemini-3.5-flash`: also 20 a day, and already used up;
+  - `gemini-2.5-flash`: no longer offered to new users.
+- **Evidence:** 3.6-flash answers in about 1.3–2 s. The slower models would hit the 30 s provider timeout during agent drafts.
+
+### C3.3 The AI suggests, code checks, a person decides, code acts
+- **Context:** actions move money and change shipments. The email is customer-written and may try to steer the AI.
+- **Decision:**
+  - Six suggest tools: refund a duplicate charge, free Express upgrade, address change, replacement, return label, cancel. A suggest tool only records a suggestion.
+  - `app/actions.py` checks each suggestion in code: it belongs to the sender, the policy allows it, the order's status allows it, and it hasn't been done before. A failed check drops it silently (the AI gets a short "not possible" result, and the screen shows nothing).
+  - At most one suggestion per kind and order in each draft.
+  - The checks run again at approval. If one no longer passes, the card says "This can't be done anymore" and nothing changes.
+  - Only the `act` node changes the store, inside one database transaction.
+- **Alternatives:** trust the AI's arguments (one injected email could refund the wrong charge); show invalid suggestions greyed out (noise, and it tells the approver the AI tried something it shouldn't).
+- **Evidence:** `tests/app/test_cartly_actions.py`: only valid suggestions are shown when the fake AI proposes valid and invalid ones; Victor gets no actions; Express is free and only when it helps; each action kind updates the records.
+
+### C3.4 Approval with a LangGraph interrupt and an SQLite checkpointer
+- **Context:** an approval can come seconds or days after the draft, possibly after a restart.
+- **Decision:**
+  - Graph: agent ↔ tools → finish → review. `review` calls `interrupt()` while suggestions are pending. Approve/Dismiss resumes it with `Command(resume=...)`, then act → rewrite → review again.
+  - Checkpointer: `AsyncSqliteSaver` in `<db>-drafts.db` beside the store. The thread id is saved on the email (`emails.draft_thread`), so opening an email restores its paused draft and cards.
+  - Per-email asyncio locks serialise draft and decision requests for the same email.
+  - Sending clears the thread. Pending suggestions are not carried out on Send.
+  - Reseeding deletes all checkpoints.
+- **Alternatives:** our own "pending actions" table plus a fresh agent run per decision (re-implements what LangGraph's interrupt does); the in-memory checkpointer (paused drafts lost on restart).
+- **Evidence:** the paused-draft test stops the app, starts it again, approves, and finds the refund done. Live: a paused draft came back after the app was restarted.
+- **New dependency (user approved):** `langgraph-checkpoint-sqlite==3.1.3`, which pulls in `aiosqlite==0.22.1` and `sqlite-vec==0.1.9`.
+
+### C3.5 Carrying out an action is idempotent
+- **Context:** double clicks, retries and a resume after a crash could repeat an approval.
+- **Decision:** each executed action is stored in `actions` with `proposal_key = <thread id>:<suggestion id>` (UNIQUE). Carrying out first looks for that key and, if found, returns the earlier result without changing anything.
+- **Alternatives:** rely on the graph never resuming twice (not true under retries).
+- **Evidence:** the approve test approves twice and finds one refund; a scratch check called `carry_out` twice with one key and changed the records once.
+
+### C3.6 Truthful rewrite after approval, with a code fallback
+- **Context:** before approval the draft promises nothing (rule 3). After approval it must say what was done, with exact facts.
+- **Decision:**
+  - The rewrite gets the current draft text (so the person's edits are kept) and the code-written fact sentence (amount, card, new date), and changes only what's needed.
+  - If the result leaves out a dollar amount in the fact, or the AI can't be reached, the code appends the fact sentence to the draft itself.
+  - Dismissing doesn't touch the draft: it was already true.
+- **Alternatives:** have the code append the fact sentence always (stiff replies next to "the team will review"); regenerate the whole draft (loses the person's edits).
+- **Evidence:** tests for the rewrite fallback, for an unreachable AI after approval (the action is still reported), and for dismiss changing nothing. Live: Sofia's, Hannah's, Daniel's and Aisha's rewrites stated the exact amount, date or order number.
+
+### C3.7 Express upgrades are free when they help meet a date
+- **Context:** Hannah needs her order by Dec 18; Standard gets it there Dec 20.
+- **Decision (user):** support may upgrade an unshipped order to Express at no charge when it helps meet a date the customer needs. The card says "free of charge" so the approver knows. Code suggests it only when the new date (dispatch + 3 business days) is earlier than the current expected date. The shipping policy text says so.
+- **Evidence:** live: "Upgrade order CLTQ67571 to Express, free of charge. It would arrive by Wed, Dec 16 instead of Sun, Dec 20." After approval the customer card shows Express, Wed, Dec 16.
+
+### C3.8 Return label as its own action
+- **Context:** Daniel wants to return an unopened blender. The policy says a return starts with a prepaid label from support.
+- **Decision (user approved):** `suggest_return_label`, for delivered orders within 30 days, not replacement orders, and not when a wrong item was shipped (that's a replacement, with the label included). After approval the order shows "Return label sent". The refund itself happens later, when the returns team receives the item, so it isn't an action here.
+- **Prompt fix:** in the live check, the AI (Groq 120b) twice read "return it for a full refund" as a refund request and suggested nothing. The prompt now says to call the matching suggest tool after the lookups and before writing, and that a return for a refund means suggesting the label. The next run suggested it.
+- **Evidence:** live, after the prompt change: "Email Daniel a prepaid return label for the countertop blender (order CLTD58213). The refund follows once it's back."

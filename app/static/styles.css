@@ -11,6 +11,8 @@
   --accent-strong: #4338ca;
   --on-accent: #ffffff;
   --shadow: 0 8px 30px rgba(20, 20, 40, 0.12);
+  --ok: #15803d;
+  --ok-soft: rgba(21, 128, 61, 0.09);
   --radius: 12px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-size: 15px;
@@ -34,6 +36,8 @@
     --accent-strong: #a49eff;
     --on-accent: #121218;
     --shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.12);
   }
 }
 
@@ -163,6 +167,24 @@ button { font: inherit; color: inherit; }
 }
 .status-processing, .status-shipped { background: var(--accent-soft); color: var(--accent-strong); }
 .order-date { color: var(--text); }
+.order-facts { color: var(--muted); font-size: 12.5px; margin-top: 6px; line-height: 1.45; }
+.order-note { color: var(--accent-strong); font-size: 12.5px; margin-top: 4px; }
+
+/* ---------- suggested actions ---------- */
+.suggestions-wrap { margin-top: 28px; }
+.suggestions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.suggestion {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel);
+  font-size: 14.5px;
+}
+.suggestion-text { flex: 1; min-width: 0; }
+.suggestion-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.suggestion.is-done { background: var(--ok-soft); border-color: transparent; color: var(--ok); font-weight: 600; }
+.suggestion.is-unavailable { flex-direction: column; align-items: flex-start; gap: 4px; color: var(--muted); }
+.suggestion-note { font-size: 13px; color: var(--faint); }
+.taken-label { margin-top: 24px; }
+.btn-small { padding: 7px 14px; font-size: 13.5px; }
 .actions.start { justify-content: flex-start; margin-top: 0; }
 
 .btn {
@@ -214,5 +236,7 @@ button { font: inherit; color: inherit; }
   .back { display: inline-block; }
   .reading { padding: 24px 20px 48px; }
   .draft-footer { flex-direction: column; align-items: stretch; }
+  .suggestion { flex-direction: column; align-items: stretch; }
+  .suggestion-actions { justify-content: flex-end; }
   .topbar { padding: 0 18px; }
 }

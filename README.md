@@ -230,14 +230,14 @@ reasoning_effort = "low"
 providers = ["ollama", "groq"]        # ordered; failover stays within the list
 
 [tiers.premium]
-providers = ["groq", "gemini"]
+providers = ["groq", "gemini", "groq-20b"]
 allow_degraded = false                # true: premium may fall back to a fast provider
 
 [pii]                                 # optional company-specific detectors (Python regex)
 custom = [{type = "CUSTOMER_ID", pattern = '(?i)\bcustomer\s*#\s*\d+'}]
 ```
 
-The default config has three providers:
+The default config has four providers:
 - **groq**: premium, `openai/gpt-oss-120b`, 131072-token window, `reasoning_effort = "low"`.
 - **gemini**: premium, `gemini-3.6-flash` on Google's free tier via its OpenAI-compatible endpoint,
   `reasoning_effort = "low"`, untrusted. `thought_signatures = true`: Gemini 3 signs tool calls
@@ -245,6 +245,8 @@ The default config has three providers:
   is missing. The gateway sends signatures back to Gemini unchanged and never to other providers.
   A tool-call step another provider wrote (failover mid-turn) gets Google's placeholder signature.
   Its free tier is small (20 requests a day for this model), so it's the overflow for Groq, not the main provider.
+- **groq-20b**: premium, `openai/gpt-oss-20b` on the same Groq key. Groq's limits are per model, so it
+  has its own free allowance (1000 requests a day, 8000 tokens a minute): the last premium fallback.
 - **ollama**: fast, `http://127.0.0.1:11434/v1`, `qwen3.5:4b`, 4096-token window (Ollama's runtime context, not the model card's).
   `reasoning_effort = "none"` turns thinking off, and `keep_alive = -1` keeps the model loaded.
   Free the memory with `ollama stop qwen3.5:4b`. `trusted = true` (local: gets original text) and
@@ -252,9 +254,9 @@ The default config has three providers:
   with `outcome` (`ok`, `timeout`, `error`, `cancelled`) and `latency_ms`. It never delays startup or
   `/health`, never fails the gateway and never touches the breaker.
 - groq and ollama have a `default_max_output_tokens` set from their own measured p95 reply length
-  (D4a.2). gemini uses Groq's value (2133) provisionally, unmeasured (C2.11).
-- The premium tier is groq then gemini with `allow_degraded = false`: the local model never
-  answers premium requests. If both are rate-limited, the request gets 503 (C2.10).
+  (D4a.2). gemini and groq-20b use Groq's 120b value (2133) provisionally, unmeasured (C2.11, C3.1).
+- The premium tier is groq, gemini, then groq-20b with `allow_degraded = false`: the local model never
+  answers premium requests. If all three are rate-limited, the request gets 503 (C2.10).
 
 Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhost` may resolve to IPv6 first.
 
@@ -349,12 +351,26 @@ so the agent can't read anyone else's records. Under each draft a quiet "Based o
 names what it used. Drafts may state facts but never promise refunds or claim actions.
 Plain-English explainer: [docs/explainers/phase2.md](docs/explainers/phase2.md).
 
+Phase 3, takes action, with approval: the agent can suggest an action (refund a duplicate
+charge, free Express upgrade when it helps meet a date, address change, replacement with a
+return label, return label, cancellation). It never carries one out. `app/actions.py` checks
+every suggestion in code (the sender's own order, allowed by policy and status, not done
+before) and drops invalid ones silently. Valid ones appear under the draft as cards with
+Approve and Dismiss. The draft pauses at a LangGraph `interrupt()`, saved by an SQLite
+checkpointer (`<db>-drafts.db`), so a paused draft survives a restart. Approving checks
+again, carries the action out once (idempotent by `proposal_key`), updates the customer card,
+and rewrites the reply to say what was done. Dismissing leaves the draft as it was. The Done
+tab lists the actions taken. Approve/Dismiss is `POST /api/emails/{id}/actions/{action_id}`
+with `{"decision": "approve" | "dismiss", "draft": "<current text>"}`.
+Plain-English explainer: [docs/explainers/phase3.md](docs/explainers/phase3.md).
+
 ```
 start.bat                                    :: Windows: gateway + app, opens the browser
 uv run uvicorn app.main:app --port 8001      # or just the app (gateway on 8000)
 uv run python -m app.seed                    # reset the inbox and store records
 ```
-- **Data:** `app/data/cartly.db` (SQLite, not committed). It is created on first start.
+- **Data:** `app/data/cartly.db` (SQLite, not committed). It is created on first start. Paused
+  drafts live in `app/data/cartly-drafts.db`; reseeding clears them.
 - **Settings:**
   - `CARTLY_GATEWAY_URL` (default `http://127.0.0.1:8000/v1`);
   - `CARTLY_DB`;

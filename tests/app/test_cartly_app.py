@@ -6,115 +6,14 @@ as the gateway). Each test starts from a freshly seeded inbox.
 
 from __future__ import annotations
 
-import atexit
 import json
-import os
-import socket
-import subprocess
-import sys
-import time
 from datetime import date
-from pathlib import Path
 
 import httpx
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DRAFT_FAILED = "Couldn't draft a reply right now, please try again."
-_procs: list[subprocess.Popen] = []
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _stop(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=10)
-
-
-@atexit.register
-def _stop_all() -> None:
-    for p in _procs:
-        _stop(p)
-
-
-def _start(module: str, env: dict[str, str], log: Path) -> tuple[str, subprocess.Popen]:
-    port = _free_port()
-    fh = log.open("w", encoding="utf-8")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", f"{module}:app", "--host", "127.0.0.1", "--port", str(port)],
-        cwd=REPO_ROOT, env={**os.environ, **env}, stdout=fh, stderr=subprocess.STDOUT,
-    )
-    _procs.append(proc)
-    url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f"{module} exited:\n{log.read_text(encoding='utf-8', errors='replace')}")
-        try:
-            if httpx.get(f"{url}/health", timeout=1).status_code == 200:
-                return url, proc
-        except httpx.HTTPError:
-            pass
-        time.sleep(0.1)
-    _stop(proc)
-    raise RuntimeError(f"{module} did not start:\n{log.read_text(encoding='utf-8', errors='replace')}")
-
-
-def _seed(db: Path) -> None:
-    subprocess.run([sys.executable, "-m", "app.seed"], cwd=REPO_ROOT, env={**os.environ, "CARTLY_DB": str(db)},
-                   check=True, capture_output=True, timeout=60)
-
-
-@pytest.fixture(scope="module")
-def fake(tmp_path_factory):
-    d = tmp_path_factory.mktemp("cartly_fake")
-    url, proc = _start("fake_provider.app", {"FAKE_FAIL_STATUS": "", "FAKE_DELAY_MS": ""}, d / "fake.log")
-    yield url
-    _stop(proc)
-
-
-@pytest.fixture(scope="module")
-def app_env(tmp_path_factory, fake):
-    d = tmp_path_factory.mktemp("cartly_app")
-    db = d / "cartly.db"
-    env = {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"{fake}/v1", "CARTLY_DRAFT_TIMEOUT_S": "5"}
-    url, proc = _start("app.main", env, d / "app.log")
-    yield url, db
-    _stop(proc)
-
-
-@pytest.fixture
-def app(app_env, fake):
-    url, db = app_env
-    _seed(db)
-    httpx.post(f"{fake}/admin/reset", timeout=5)
-    with httpx.Client(base_url=url, timeout=15) as c:
-        yield c
-
-
-def _admin(fake: str, **cfg) -> None:
-    assert httpx.post(f"{fake}/admin/config", json=cfg, timeout=5).status_code == 200
-
-
-def _waiting(app) -> list[dict]:
-    return app.get("/api/emails", params={"status": "waiting"}).json()["emails"]
-
-
-def _find(app, needle: str) -> dict:
-    for e in _waiting(app):
-        full = app.get(f"/api/emails/{e['id']}").json()
-        if needle in full["subject"] or needle in full["body"]:
-            return full
-    raise AssertionError(f"no waiting email mentions {needle!r}")
+from cartly_helpers import (DRAFT_FAILED, _admin, _bodies, _find, _seed, _start, _stop, _tool_results, _waiting,
+                      free_port)
 
 
 # ---------------------------------------------------------------- page
@@ -181,9 +80,11 @@ def test_customer_card_shows_friendly_order_facts(app):
     assert order["number"] == "CLTQ67571" and "phone case" in order["items"].lower()
     assert order["status"] == "Being prepared"
     assert order["date"] == f"Expected {dec20:%a}, {dec20:%b} {dec20.day}"
-    # Friendly words only: no address, card, email or internal ids on the card.
+    assert order["shipping"] == "Standard" and order["payments"] == [{"amount": "$52.99", "status": "Paid"}]
+    assert order["address"].startswith("88 Harbor View Road")   # not shipped yet, so it can still change
+    # Friendly words only: no card, email, support notes or internal ids on the card.
     text = json.dumps(hannah)
-    for hidden in ("Harbor View", "1188", "hannah.brooks@", "back-ordered", '"id"'):
+    for hidden in ("1188", "hannah.brooks@", "back-ordered", '"id"', "payment_id"):
         assert hidden not in text, hidden
 
     aisha = _find(app, "CLTR20984")["customer"]
@@ -197,18 +98,6 @@ def test_customer_card_shows_friendly_order_facts(app):
 
 # ---------------------------------------------------------------- drafts: the agent
 
-def _requests(fake: str) -> list[dict]:
-    return httpx.get(f"{fake}/admin/requests", timeout=5).json()["requests"]
-
-
-def _bodies(fake: str) -> list[dict]:
-    return [r["body"] if "body" in r else r for r in _requests(fake)]
-
-
-def _tool_results(body: dict) -> list[str]:
-    return [m["content"] for m in body["messages"] if m["role"] == "tool"]
-
-
 def test_agent_looks_up_records_then_writes_the_draft(app, fake):
     final = "Hi Hannah,\n\nYour order is expected on Dec 20.\n\nBest wishes,\nCartly Support"
     _admin(fake, script=[
@@ -219,12 +108,13 @@ def test_agent_looks_up_records_then_writes_the_draft(app, fake):
     email = _find(app, "CLTQ67571")
     r = app.post(f"/api/emails/{email['id']}/draft")
     assert r.status_code == 200
-    assert r.json() == {"draft": final, "based_on": ["order CLTQ67571", "the cancellation policy"]}
+    assert r.json() == {"draft": final, "based_on": ["order CLTQ67571", "the cancellation policy"], "actions": []}
 
     first, second = _bodies(fake)
     assert first["model"] == "premium"
-    assert {t["function"]["name"] for t in first["tools"]} == {"get_my_orders", "get_order", "get_payments",
-                                                              "lookup_policy"}
+    assert {t["function"]["name"] for t in first["tools"]} == {
+        "get_my_orders", "get_order", "get_payments", "lookup_policy", "suggest_refund", "suggest_express_upgrade",
+        "suggest_address_change", "suggest_replacement", "suggest_return_label", "suggest_cancellation"}
     system, user = first["messages"]
     assert system["role"] == "system" and "Cartly Support" in system["content"]
     assert "never" in system["content"].lower() and "refund" in system["content"].lower()
@@ -335,7 +225,7 @@ def test_draft_failures_show_one_friendly_message(app, fake, cfg):
 
 def test_draft_when_the_gateway_is_not_running(tmp_path):
     db = tmp_path / "cartly.db"
-    url, proc = _start("app.main", {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"http://127.0.0.1:{_free_port()}/v1"},
+    url, proc = _start("app.main", {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"http://127.0.0.1:{free_port()}/v1"},
                        tmp_path / "app.log")
     try:
         email = httpx.get(f"{url}/api/emails", timeout=5).json()["emails"][0]  # first start seeds itself
@@ -376,4 +266,4 @@ def test_draft_spacing_is_normalized(app, fake):
     _admin(fake, reply=odd)
     r = app.post(f"/api/emails/{_waiting(app)[0]['id']}/draft")
     assert r.json() == {"draft": "Hi,\n\nyour order CLTQ67571 and Dec 18, non-stop.\n\nBest wishes,\nCartly Support",
-                        "based_on": []}
+                        "based_on": [], "actions": []}

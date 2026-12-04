@@ -3,8 +3,9 @@
     uv run python -m app.seed
 
 All people, addresses, orders and cards are fictional. Times are relative to when the
-seed runs, so the inbox always looks current; the only fixed dates are the ones the
-customers wrote themselves (Hannah's December 18 flight, her order expected December 20).
+seed runs, so the inbox always looks current; the only fixed dates belong to Hannah's story
+(she needs her order by December 18; it ships December 11 once a back-ordered case is in, so
+Standard delivery is expected December 20 and Express would arrive December 16).
 """
 
 from __future__ import annotations
@@ -48,13 +49,14 @@ def _customers(today: date) -> list[dict]:
     return [
         {"name": "Hannah Brooks", "email": "hannah.brooks@example.com", "joined_days": 400, "orders": [
             dict(number="CLTQ67571", placed=7, status="processing", ship=STANDARD,
-                 expected=date(year, 12, 20), ship_to="88 Harbor View Road, Apt 12, Portland, OR 97201",
-                 note="Leather phone case is back-ordered; the order ships complete when it's restocked.",
+                 expected=date(year, 12, 20), dispatch=date(year, 12, 11),
+                 ship_to="88 Harbor View Road, Apt 12, Portland, OR 97201",
+                 note="Leather phone case is back-ordered until Dec 10; the order ships complete on Dec 11.",
                  items=[("PC-CLEAR", 1, None), ("PC-LEATHER", 1, None)],
                  payments=[("paid", "Visa ending 1188", 1)]),
         ]},
         {"name": "Sofia Martinez", "email": "sofia.martinez@example.com", "joined_days": 90, "orders": [
-            dict(number="CLTS31877", placed=1, status="processing", ship=STANDARD, expected=6,
+            dict(number="CLTS31877", placed=1, status="processing", ship=STANDARD, expected=6, dispatch=1,
                  ship_to="14 Maple Street, Austin, TX 78701",
                  items=[("DESK-ORG", 1, None)],
                  # Same card, same amount, six seconds apart: a real duplicate charge.
@@ -75,7 +77,7 @@ def _customers(today: date) -> list[dict]:
                  items=[("BLENDER", 1, None)], payments=[("paid", "Visa ending 7720", 1)]),
         ]},
         {"name": "Marco Rossi", "email": "marco.rossi@example.com", "joined_days": 150, "orders": [
-            dict(number="CLTP44102", placed=2, status="processing", ship=STANDARD, expected=5,
+            dict(number="CLTP44102", placed=2, status="processing", ship=STANDARD, expected=5, dispatch=1,
                  ship_to="12 Elm Street, Springfield, MA 01103",
                  items=[("PLANT-POT", 2, None)], payments=[("paid", "Amex ending 3005", 1)]),
         ]},
@@ -136,6 +138,7 @@ POLICIES = [
      "- After 30 days we can't accept returns.\n"
      "- Return shipping is free for wrong or damaged items; for other returns $5.95 is deducted from "
      "the refund.\n"
+     "- To start a return, the support team emails the customer a prepaid return label.\n"
      "- Every return is reviewed by the returns team. Refunds go back to the original payment method "
      "5-10 business days after the return arrives."),
     ("shipping", "Shipping options and prices",
@@ -145,7 +148,10 @@ POLICIES = [
      "- Next day: order by 2 pm for next-business-day delivery, $24.99 (not available for "
      "back-ordered items).\n"
      "If an item is back-ordered, the whole order ships when it's back in stock, and the expected "
-     "delivery date on the order is updated."),
+     "delivery date on the order is updated.\n"
+     "Upgrades: the support team can upgrade an order that hasn't shipped from Standard to Express "
+     "free of charge when that helps it arrive by a date the customer needs. Express is then counted "
+     "from the order's dispatch date."),
     ("student_discount", "Student discount",
      "Students get 15% off full-price items.\n"
      "- Verify once on the account page with a school email address (.edu or .ac. domains).\n"
@@ -158,19 +164,20 @@ POLICIES = [
      "order only before the order ships."),
     ("damaged_items", "Damaged or wrong items",
      "Report damaged or wrong items within 7 days of delivery, with photos of the item and the box. "
-     "After reviewing, the team arranges a replacement or a refund for the affected item. Wrong items "
-     "are collected for free; damaged items under $40 don't need to be sent back."),
+     "The support team can send a replacement by Express at no cost, with a prepaid return label for "
+     "the wrong or damaged item. Damaged items under $40 don't need to be sent back, so no label is "
+     "needed for those."),
     ("address_changes", "Changing the delivery address",
      "The delivery address can be changed while an order is still being prepared (not yet shipped). "
-     "Once an order has shipped it can't be redirected. Address changes are made by the support team "
-     "after confirming the request with the account holder."),
+     "Once an order has shipped it can't be redirected. The support team makes the change when the "
+     "account holder asks for it by email from the address on the account."),
     ("cancellations", "Cancelling an order",
      "Orders can be cancelled until they ship. Cancelled orders are refunded to the original payment "
      "method within 3-5 business days. Shipped orders can be returned under the returns policy instead."),
     ("billing", "Billing and duplicate charges",
      "A second charge can be a temporary card authorisation that disappears within 3-5 business days. "
-     "If two completed payments were taken for the same order, the billing team verifies it and "
-     "refunds the duplicate to the original card; refunds take 5-10 business days to appear."),
+     "If two completed payments were taken for the same order, the duplicate is refunded in full to "
+     "the original card; refunds take 5-10 business days to appear."),
     ("accounts", "Account and password help",
      "Password reset emails come from no-reply@cartly.example and can take up to 10 minutes. Check the "
      "spam folder. If no email arrives, the support team can send a reset link manually after "
@@ -306,16 +313,21 @@ def reset(path: Path | None = None) -> int:
                 expected = o.get("expected")
                 if isinstance(expected, int):
                     expected = today + timedelta(days=expected)
+                dispatch = o.get("dispatch")
+                if isinstance(dispatch, int):
+                    dispatch = today + timedelta(days=dispatch)
                 delivered = o.get("delivered")
                 delivered_at = (now - timedelta(days=delivered, hours=6 if delivered == 0 else 0)
                                 if delivered is not None else None)
                 method, ship_cents = o["ship"]
                 conn.execute(
                     "INSERT INTO orders (number, customer_id, placed_at, status, shipping_method, shipping_cents,"
-                    " expected_delivery, delivered_at, ship_to, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " expected_delivery, delivered_at, ship_to, note, dispatch_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (o["number"], cid, _iso(placed), o["status"], method, ship_cents,
                      expected.isoformat() if expected else None,
-                     _iso(delivered_at) if delivered_at else None, o["ship_to"], o.get("note")))
+                     _iso(delivered_at) if delivered_at else None, o["ship_to"], o.get("note"),
+                     dispatch.isoformat() if dispatch else None))
                 total = ship_cents
                 for sku, qty, shipped in o["items"]:
                     conn.execute(
@@ -323,10 +335,12 @@ def reset(path: Path | None = None) -> int:
                         " VALUES (?, ?, ?, ?, ?)", (o["number"], sku, qty, PRICE[sku], shipped))
                     total += PRICE[sku] * qty
                 for status, card, minutes in o["payments"]:
+                    paid_at = placed + timedelta(minutes=minutes)
                     conn.execute(
-                        "INSERT INTO payments (customer_id, order_number, amount_cents, status, method, created_at)"
-                        " VALUES (?, ?, ?, ?, ?, ?)",
-                        (cid, o["number"], total, status, card, _iso(placed + timedelta(minutes=minutes))))
+                        "INSERT INTO payments (customer_id, order_number, amount_cents, status, method, created_at,"
+                        " refunded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (cid, o["number"], total, status, card, _iso(paid_at),
+                         _iso(paid_at + timedelta(hours=2)) if status == "refunded" else None))
 
         for ago, name, email, subject, body, read, reply, reply_ago in EMAILS:
             conn.execute(
@@ -335,7 +349,23 @@ def reset(path: Path | None = None) -> int:
                 (name, email, subject, body, _iso(now - timedelta(minutes=ago)),
                  "done" if reply else "waiting", int(read), reply,
                  _iso(now - timedelta(minutes=reply_ago)) if reply else None))
+    _forget_paused_drafts()
     return len(EMAILS)
+
+
+def _forget_paused_drafts() -> None:
+    """Clear saved paused drafts. Rows only, not the file: the app may hold it open."""
+    path = db.checkpoints_path()
+    if not path.exists():
+        return
+    conn = sqlite3.connect(path)
+    try:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        for table in tables:
+            conn.execute(f'DELETE FROM "{table}"')
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def ensure_seeded(path: Path | None = None) -> None:
@@ -343,7 +373,8 @@ def ensure_seeded(path: Path | None = None) -> None:
     with db.connect(path) as conn:
         empty = db.is_empty(conn)
         has_store = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] > 0
-    if empty or not has_store:
+        current = db.has_column(conn, "emails", "draft_thread") and db.has_column(conn, "orders", "dispatch_by")
+    if empty or not has_store or not current:
         reset(path)
 
 

@@ -65,19 +65,41 @@ def _date_label(o: sqlite3.Row) -> str:
     return f"Expected {nice_date(o['expected_delivery'])}" if o["expected_delivery"] else "Date to be confirmed"
 
 
+def _card_notes(conn: sqlite3.Connection, o: sqlite3.Row) -> list[str]:
+    notes = []
+    if o["replacement_for"]:
+        notes.append(f"Replacement for order {o['replacement_for']}")
+    labels = conn.execute("SELECT kind, summary FROM actions WHERE order_number = ? AND "
+                          "(kind = 'return_label' OR (kind = 'replacement' AND summary LIKE '%return label%'))",
+                          (o["number"],)).fetchall()
+    if labels:
+        notes.append("Return label sent")
+    return notes
+
+
 def customer_card(conn: sqlite3.Connection, email: str) -> dict:
     """What the screen shows beside an email: friendly words, order numbers only."""
     c = customer_for_email(conn, email)
     if c is None:
         return {"known": False, "orders": []}
     orders = conn.execute("SELECT * FROM orders WHERE customer_id = ? ORDER BY placed_at DESC", (c["id"],)).fetchall()
+    out = []
+    for o in orders:
+        pays = conn.execute("SELECT amount_cents, status FROM payments WHERE order_number = ? ORDER BY created_at, id",
+                            (o["number"],)).fetchall()
+        out.append({
+            "number": o["number"], "items": _item_summary(_items(conn, o["number"])),
+            "status": STATUS_LABEL[o["status"]], "status_key": o["status"], "date": _date_label(o),
+            "shipping": o["shipping_method"],
+            "payments": [{"amount": money(p["amount_cents"]), "status": p["status"].capitalize()} for p in pays],
+            "address": o["ship_to"] if o["status"] == "processing" else None,
+            "notes": _card_notes(conn, o),
+        })
     return {
         "known": True,
         "name": c["name"],
         "customer_since": f"{datetime.fromisoformat(c['joined_at']):%B %Y}",
-        "orders": [{"number": o["number"], "items": _item_summary(_items(conn, o["number"])),
-                    "status": STATUS_LABEL[o["status"]], "status_key": o["status"], "date": _date_label(o)}
-                   for o in orders],
+        "orders": out,
     }
 
 
@@ -118,6 +140,10 @@ class CustomerScope:
         if detail:
             out["shipping_cost"] = money(o["shipping_cents"])
             out["delivery_address"] = o["ship_to"]
+            if o["status"] == "processing" and o["dispatch_by"]:
+                out["dispatch_date"] = nice_date(o["dispatch_by"])
+            if o["replacement_for"]:
+                out["replacement_for"] = o["replacement_for"]
             if o["note"]:
                 out["note_for_support"] = o["note"]
         return {k: v for k, v in out.items() if v is not None}
@@ -150,7 +176,7 @@ class CustomerScope:
         with db.connect() as conn:
             rows = conn.execute("SELECT * FROM payments WHERE customer_id = ? ORDER BY created_at DESC",
                                 (self._cid,)).fetchall()
-        payments = [{"date": nice_date(p["created_at"]), "time": f"{datetime.fromisoformat(p['created_at']):%H:%M:%S} UTC",
+        payments = [{"payment_id": p["id"], "date": nice_date(p["created_at"]), "time": f"{datetime.fromisoformat(p['created_at']):%H:%M:%S} UTC",
                      "amount": money(p["amount_cents"]), "status": p["status"], "card": p["method"],
                      "order_number": p["order_number"]} for p in rows]
         first = self.customer["name"].split()[0]

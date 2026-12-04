@@ -7,7 +7,7 @@ const state = {
   emails: [],
   selectedId: null,
   selected: null,
-  drafts: {},   // email id -> { text, basedOn, status: "idle" | "loading" | "ready", error }
+  drafts: {},   // email id -> { text, basedOn, actions, status: "idle" | "loading" | "ready", busy, error }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -155,6 +155,11 @@ async function openEmail(id) {
   }
   if (state.selectedId !== id) return;  // the user already clicked something else
   state.selected = email;
+  const known = state.drafts[id];
+  if (email.draft && (!known || known.status === "idle")) {
+    state.drafts[id] = { status: "ready", text: email.draft.draft, basedOn: email.draft.based_on,
+                         actions: email.draft.actions || [], error: "" };
+  }
   const item = state.emails.find((e) => e.id === id);
   if (item && !item.is_read) { item.is_read = true; renderList(); }
   renderReader();
@@ -207,6 +212,12 @@ function customerCard(e) {
       const line = el("div", "order-status");
       line.append(status, el("span", "order-date", o.status_key === "cancelled" ? "" : o.date));
       li.append(line);
+      const facts = [];
+      if (o.shipping) facts.push(o.shipping);
+      for (const p of o.payments || []) facts.push(`${p.amount} ${p.status.toLowerCase()}`);
+      if (facts.length) li.append(el("div", "order-facts", facts.join(" · ")));
+      if (o.address) li.append(el("div", "order-facts", `Delivering to ${o.address}`));
+      for (const n of o.notes || []) li.append(el("div", "order-note", n));
       list.append(li);
     }
     card.append(list);
@@ -224,6 +235,12 @@ function sentSection(e) {
   const card = el("div", "sent-card");
   card.append(el("div", "sent-meta", `Sent ${longTime(e.replied_at)}`), el("div", "sent-body", e.reply_body));
   section.append(card);
+  if (e.actions_taken && e.actions_taken.length) {
+    section.append(el("p", "reply-label taken-label", "Actions taken"));
+    const list = el("ul", "suggestions");
+    for (const a of e.actions_taken) list.append(el("li", "suggestion is-done", `✓ ${a}`));
+    section.append(list);
+  }
   return section;
 }
 
@@ -259,15 +276,72 @@ function replySection(e) {
     regen.addEventListener("click", () => makeDraft(e.id));
     send.addEventListener("click", () => sendReply(e.id, send, regen));
     actions.append(regen, send);
+    if (d.busy) { regen.disabled = true; send.disabled = true; box.disabled = true; }
     const footer = el("div", "draft-footer");
     footer.append(el("p", "based-on", d.status === "loading" ? "" : basedOnText(d.basedOn)), actions);
     section.append(box, footer);
+    if (d.status !== "loading" && d.actions && d.actions.length) section.append(suggestionCards(e.id, d));
   }
   if (d.error) section.append(el("div", "notice", d.error));
   return section;
 }
 
+function suggestionCards(id, d) {
+  const wrap = el("div", "suggestions-wrap");
+  wrap.append(el("p", "reply-label", "Suggested actions"));
+  const list = el("ul", "suggestions");
+  for (const a of d.actions) {
+    const li = el("li", "suggestion");
+    if (a.status === "approved") {
+      li.classList.add("is-done");
+      li.textContent = `✓ ${a.done}`;
+    } else if (a.status === "unavailable") {
+      li.classList.add("is-unavailable");
+      li.append(el("span", "suggestion-text", a.text), el("span", "suggestion-note", "This can't be done anymore."));
+    } else {
+      li.append(el("span", "suggestion-text", a.text));
+      const buttons = el("div", "suggestion-actions");
+      const mine = d.busy === a.id;
+      const dismiss = el("button", "btn btn-ghost btn-small", mine && d.busyDecision === "dismiss" ? "Dismissing…" : "Dismiss");
+      const approve = el("button", "btn btn-primary btn-small", mine && d.busyDecision === "approve" ? "Approving…" : "Approve");
+      dismiss.type = "button"; approve.type = "button";
+      if (d.busy) { dismiss.disabled = true; approve.disabled = true; }
+      dismiss.addEventListener("click", () => decideAction(id, a.id, "dismiss"));
+      approve.addEventListener("click", () => decideAction(id, a.id, "approve"));
+      buttons.append(dismiss, approve);
+      li.append(buttons);
+    }
+    list.append(li);
+  }
+  wrap.append(list);
+  return wrap;
+}
+
 // ---------------------------------------------------------------- actions
+
+async function decideAction(id, actionId, decision) {
+  const d = state.drafts[id];
+  if (!d || d.busy) return;
+  d.busy = actionId; d.busyDecision = decision; d.error = "";
+  if (state.selectedId === id) renderReader();
+  try {
+    const data = await api(`/api/emails/${id}/actions/${actionId}`, {
+      method: "POST", body: JSON.stringify({ decision, draft: d.text }),
+    });
+    d.text = data.draft;
+    d.basedOn = data.based_on || [];
+    d.actions = data.actions || [];
+    if (state.selected && state.selected.id === id && data.customer) state.selected.customer = data.customer;
+    if (decision === "approve") {
+      const done = d.actions.find((a) => a.id === actionId);
+      if (done && done.status === "approved") toast("Done. The reply now says so.");
+    }
+  } catch (err) {
+    d.error = err.message;
+  }
+  d.busy = null; d.busyDecision = null;
+  if (state.selectedId === id) renderReader();
+}
 
 async function makeDraft(id) {
   const d = state.drafts[id] || (state.drafts[id] = { status: "idle", text: "", error: "" });
@@ -279,6 +353,7 @@ async function makeDraft(id) {
     const data = await api(`/api/emails/${id}/draft`, { method: "POST" });
     d.text = data.draft;
     d.basedOn = data.based_on || [];
+    d.actions = data.actions || [];
     d.status = "ready";
   } catch (err) {
     d.error = err.message;

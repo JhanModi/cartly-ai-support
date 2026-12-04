@@ -56,6 +56,23 @@ thought_signatures = true   # Gemini 3 tool calls carry signatures that must com
 reasoning_effort = "low"
 
 [[providers]]
+name = "groq-20b"
+# Third premium provider: Groq's free tier counts limits per model, so gpt-oss-20b has its
+# own 1000 requests/day and 8000 tokens/minute, separate from 120b's (C3.1).
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+model = "openai/gpt-oss-20b"
+max_tokens_param = "max_completion_tokens"
+timeout_s = 30
+quality = "premium"
+max_context_tokens = 131072   # Groq /models: context_window for openai/gpt-oss-20b
+default_max_output_tokens = 2133   # PROVISIONAL: 120b's measured p95, not measured here (C3.1)
+trusted = false   # third-party API: only ever sees redacted text
+
+[providers.extra_body]
+reasoning_effort = "low"
+
+[[providers]]
 name = "ollama"
 # 127.0.0.1, not localhost: on Windows localhost may resolve to IPv6 first.
 base_url = "http://127.0.0.1:11434/v1"
@@ -81,7 +98,7 @@ keep_alive = -1
 providers = ["ollama", "groq"]
 
 [tiers.premium]
-providers = ["groq", "gemini"]
+providers = ["groq", "gemini", "groq-20b"]
 # Never serve premium from a fast-class provider: customer-facing drafts need premium
 # quality (docs/decisions.md C2.10). If both are rate-limited, the request fails.
 allow_degraded = false

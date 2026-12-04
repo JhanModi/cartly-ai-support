@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS emails (
     status       TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'done')),
     is_read      INTEGER NOT NULL DEFAULT 0,
     reply_body   TEXT,
-    replied_at   TEXT                        -- ISO 8601, UTC
+    replied_at   TEXT,                       -- ISO 8601, UTC
+    draft_thread TEXT                        -- the paused draft's checkpoint thread (Phase 3)
 );
 
 -- Store records (Phase 2). A sender is linked to a customer by email address.
@@ -47,7 +48,9 @@ CREATE TABLE IF NOT EXISTS orders (
     expected_delivery  TEXT,                   -- YYYY-MM-DD
     delivered_at       TEXT,                   -- ISO 8601, UTC
     ship_to            TEXT NOT NULL,
-    note               TEXT                    -- for the support team, e.g. a back-order
+    note               TEXT,                   -- for the support team, e.g. a back-order
+    dispatch_by        TEXT,                   -- YYYY-MM-DD, orders not yet shipped
+    replacement_for    TEXT                    -- order number this order replaces
 );
 CREATE TABLE IF NOT EXISTS order_items (
     id                INTEGER PRIMARY KEY,
@@ -64,15 +67,30 @@ CREATE TABLE IF NOT EXISTS payments (
     amount_cents  INTEGER NOT NULL,
     status        TEXT NOT NULL CHECK (status IN ('paid', 'refunded', 'pending')),
     method        TEXT NOT NULL,
-    created_at    TEXT NOT NULL              -- ISO 8601, UTC
+    created_at    TEXT NOT NULL,             -- ISO 8601, UTC
+    refunded_at   TEXT                       -- ISO 8601, UTC
 );
 CREATE TABLE IF NOT EXISTS policies (
     topic  TEXT PRIMARY KEY,
     title  TEXT NOT NULL,
     body   TEXT NOT NULL
 );
+
+-- Actions carried out after a person approved them (Phase 3).
+CREATE TABLE IF NOT EXISTS actions (
+    id            INTEGER PRIMARY KEY,
+    email_id      INTEGER REFERENCES emails(id),
+    customer_id   INTEGER NOT NULL REFERENCES customers(id),
+    kind          TEXT NOT NULL,
+    order_number  TEXT REFERENCES orders(number),
+    payment_id    INTEGER REFERENCES payments(id),
+    item_sku      TEXT,
+    summary       TEXT NOT NULL,             -- plain words: "Refunded $38.99 to Visa ending 4417"
+    proposal_key  TEXT UNIQUE,               -- draft thread + suggestion id: carrying out is idempotent
+    done_at       TEXT NOT NULL              -- ISO 8601, UTC
+);
 """
-TABLES = ("policies", "payments", "order_items", "orders", "products", "customers", "emails")
+TABLES = ("actions", "policies", "payments", "order_items", "orders", "products", "customers", "emails")
 
 PREVIEW_CHARS = 110
 
@@ -142,5 +160,24 @@ def mark_read(conn: sqlite3.Connection, email_id: int) -> None:
 
 
 def mark_sent(conn: sqlite3.Connection, email_id: int, reply: str) -> None:
-    conn.execute("UPDATE emails SET status = 'done', is_read = 1, reply_body = ?, replied_at = ? WHERE id = ?",
-                 (reply, now_iso(), email_id))
+    conn.execute("UPDATE emails SET status = 'done', is_read = 1, reply_body = ?, replied_at = ?, "
+                 "draft_thread = NULL WHERE id = ?", (reply, now_iso(), email_id))
+
+
+def set_draft_thread(conn: sqlite3.Connection, email_id: int, thread: str | None) -> None:
+    conn.execute("UPDATE emails SET draft_thread = ? WHERE id = ?", (thread, email_id))
+
+
+def actions_for_email(conn: sqlite3.Connection, email_id: int) -> list[str]:
+    rows = conn.execute("SELECT summary FROM actions WHERE email_id = ? ORDER BY id", (email_id,)).fetchall()
+    return [r["summary"] for r in rows]
+
+
+def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(r["name"] == column for r in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def checkpoints_path() -> Path:
+    """Where paused drafts are kept (LangGraph checkpointer), next to the main database."""
+    p = db_path()
+    return p.with_name(f"{p.stem}-drafts{p.suffix or '.db'}")
