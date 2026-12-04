@@ -48,6 +48,7 @@ class ProviderConfig:
     default_max_output_tokens: int | None = None  # sent when the client sends no max tokens
     trusted: bool = False      # False: requests are PII-redacted before they reach this provider
     warmup: bool = False       # True: one background warm-up request at startup
+    thought_signatures: bool = False  # True: keep tool_calls[].extra_content (Gemini); else strip it
     api_key: str | None = None
     disabled_reason: str | None = None
 
@@ -173,7 +174,7 @@ def _parse_provider(index: int, raw: Any) -> ProviderConfig:
         raise ConfigError(f"{where}: default_max_output_tokens must be smaller than max_context_tokens")
 
     flags = {}
-    for flag in ("trusted", "warmup"):
+    for flag in ("trusted", "warmup", "thought_signatures"):
         value = raw.get(flag, False)
         if not isinstance(value, bool):
             raise ConfigError(f"{where}: {flag} must be true or false")
@@ -206,6 +207,7 @@ def _parse_provider(index: int, raw: Any) -> ProviderConfig:
         default_max_output_tokens=default_out,
         trusted=flags["trusted"],
         warmup=flags["warmup"],
+        thought_signatures=flags["thought_signatures"],
         api_key=api_key,
         disabled_reason=disabled_reason,
     )

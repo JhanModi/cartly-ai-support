@@ -20,6 +20,18 @@ Admin endpoints (runtime):
       truncate_at    int | null   simulate a context-window cut: finish_reason
                                   "length" with this many completion tokens
       reply          str | null   fixed reply content instead of "Echo: <last user message>"
+      script         list | null  one entry per chat request, in order (then normal replies):
+                                  {"content": "..."} or
+                                  {"tool_calls": [{"name": "f", "arguments": {...} or "json"}]}
+                                  (a tool_calls entry replies with content null and
+                                  finish_reason "tool_calls")
+      thought_signatures bool     act like Gemini 3: the first tool call of each reply gets
+                                  extra_content.google.thought_signature, and a request whose
+                                  current turn (after the last user message) has an assistant
+                                  tool-call step without a signature this fake issued (or
+                                  Google's placeholder) fails with 400
+      strict_tool_calls  bool     act like a strict provider: 400 if a message or tool call
+                                  carries extra_content
   POST /admin/reset          restore the startup (env) configuration, zero the stats
   GET  /admin/stats          {"request_count": N}
   GET  /admin/last_request   body + headers of the last chat request received
@@ -61,6 +73,9 @@ class AdminConfig(BaseModel):
     reasoning: str | None = None
     truncate_at: int | None = None
     reply: str | None = None
+    script: list[dict[str, Any]] | None = None
+    thought_signatures: bool = False
+    strict_tool_calls: bool = False
 
 
 class State:
@@ -75,9 +90,38 @@ class State:
         self.last_request: dict[str, Any] | None = None
         self.requests: list[dict[str, Any]] = []
         self.request_count = 0
+        self.script_pos = 0
+        self.signatures: set[str] = set()
 
 
 state = State()
+# Google's documented placeholders for tool calls that came from another model.
+OTHER_MODEL_SIGNATURES = {"skip_thought_signature_validator", "context_engineering_is_the_way_to_go"}
+
+
+def _tool_call_problem(messages: list, cfg: AdminConfig) -> str | None:
+    """Gemini-like signature validation and strict-provider field checks."""
+    if cfg.strict_tool_calls:
+        for i, m in enumerate(messages):
+            if not isinstance(m, dict):
+                continue
+            if "extra_content" in m or any(isinstance(c, dict) and "extra_content" in c
+                                           for c in m.get("tool_calls") or []):
+                return f"'messages.{i}': property 'extra_content' is unsupported"
+    if cfg.thought_signatures:
+        start = max((i + 1 for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"),
+                    default=0)
+        for i in range(start, len(messages)):
+            m = messages[i]
+            calls = m.get("tool_calls") if isinstance(m, dict) and m.get("role") == "assistant" else None
+            if not calls:
+                continue
+            first = calls[0] if isinstance(calls[0], dict) else {}
+            sig = ((first.get("extra_content") or {}).get("google") or {}).get("thought_signature")
+            if sig not in state.signatures and sig not in OTHER_MODEL_SIGNATURES:
+                name = (first.get("function") or {}).get("name")
+                return f"Function call {name} in the {i}. content block is missing a thought_signature."
+    return None
 app = FastAPI(title="Fake OpenAI provider", docs_url=None, redoc_url=None)
 
 
@@ -110,6 +154,7 @@ async def health():
 @app.post("/admin/config")
 async def admin_config(cfg: AdminConfig):
     state.config = cfg
+    state.script_pos = 0
     return {"ok": True}
 
 
@@ -171,6 +216,10 @@ async def chat_completions(request: Request):
         code = cfg.error_code or ("rate_limit_exceeded" if status == 429 else "fake_failure")
         return _error(status, message, type_, code, headers)
 
+    problem = _tool_call_problem(body.get("messages") or [], cfg)
+    if problem:
+        return _error(400, problem, "invalid_request_error", None)
+
     if cfg.invalid_json:
         return PlainTextResponse(f"<html>not json {MARKER}</html>", status_code=200)
 
@@ -187,6 +236,25 @@ async def chat_completions(request: Request):
         "",
     )
     reply = cfg.reply if cfg.reply is not None else f"Echo: {last_user}"
+    tool_calls = None
+    if cfg.script is not None and state.script_pos < len(cfg.script):
+        step = cfg.script[state.script_pos]
+        state.script_pos += 1
+        if "tool_calls" in step:
+            tool_calls = [
+                {"id": f"call_{state.request_count}_{i}", "type": "function",
+                 "function": {"name": c["name"],
+                              "arguments": c["arguments"] if isinstance(c.get("arguments"), str)
+                              else json.dumps(c.get("arguments") or {})}}
+                for i, c in enumerate(step["tool_calls"])
+            ]
+            if cfg.thought_signatures and tool_calls:
+                sig = f"sig-{state.request_count}-{hashlib.sha256(raw).hexdigest()[:12]}"
+                state.signatures.add(sig)
+                tool_calls[0]["extra_content"] = {"google": {"thought_signature": sig}}
+            reply = ""
+        else:
+            reply = str(step.get("content", ""))
 
     prompt_tokens = sum(
         4 + estimate_tokens(_content_text(m.get("content")))
@@ -203,6 +271,9 @@ async def chat_completions(request: Request):
         finish_reason = "length"
 
     message: dict[str, Any] = {"role": "assistant", "content": reply}
+    if tool_calls:
+        message = {"role": "assistant", "content": None, "tool_calls": tool_calls}
+        finish_reason = "tool_calls"
     usage: dict[str, Any] = {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,

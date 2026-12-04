@@ -15,6 +15,9 @@
 #   trusted           optional, default false. false = requests are PII-redacted before
 #                     they reach this provider (placeholders restored for the client)
 #   warmup            optional, default false. true = one background 1-token request at startup
+#   thought_signatures  optional, default false. true = tool_calls[].extra_content (Gemini 3
+#                     thought signatures) is sent back to this provider unchanged; other
+#                     providers never see it (docs/decisions.md C2.9)
 #   [providers.extra_body]  optional; merged into the upstream request last,
 #                           so these values win over client params
 
@@ -32,6 +35,24 @@ trusted = false   # third-party API: only ever sees redacted text
 
 [providers.extra_body]
 # Lowest effort Groq accepts for gpt-oss ("low" | "medium" | "high").
+reasoning_effort = "low"
+
+[[providers]]
+name = "gemini"
+# Google's OpenAI-compatible endpoint; free tier. Second premium provider for when Groq's
+# free tier rate-limits (docs/decisions.md C2.8).
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+model = "gemini-3.6-flash"   # free tier; 3.8-flash was overloaded (~30 s) on 2026-12-04 (C2.11)
+max_tokens_param = "max_tokens"
+timeout_s = 30
+quality = "premium"
+max_context_tokens = 1048576   # /v1beta/models inputTokenLimit
+default_max_output_tokens = 2133   # PROVISIONAL: Groq's measured p95, not measured here (C2.11)
+trusted = false   # third-party API: only ever sees redacted text
+thought_signatures = true   # Gemini 3 tool calls carry signatures that must come back
+
+[providers.extra_body]
 reasoning_effort = "low"
 
 [[providers]]
@@ -60,8 +81,10 @@ keep_alive = -1
 providers = ["ollama", "groq"]
 
 [tiers.premium]
-providers = ["groq", "ollama"]
-allow_degraded = true   # false: never serve premium from a fast-class provider
+providers = ["groq", "gemini"]
+# Never serve premium from a fast-class provider: customer-facing drafts need premium
+# quality (docs/decisions.md C2.10). If both are rate-limited, the request fails.
+allow_degraded = false
 
 # PII redaction (applies to untrusted providers and to all logs). Built-in types:
 # SECRET, EMAIL, CARD, SSN, IPV4, PHONE. Add company-specific ids here; each pattern is a

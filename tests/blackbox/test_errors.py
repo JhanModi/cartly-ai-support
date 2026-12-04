@@ -18,22 +18,6 @@ def test_stream_true_is_rejected(client, fake_a):
     assert fake_a.request_count() == 0  # never reached a provider
 
 
-@pytest.mark.parametrize(
-    "extra, param",
-    [
-        ({"tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}]}, "tools"),
-        ({"tool_choice": "auto"}, "tool_choice"),
-    ],
-)
-def test_tools_are_rejected(client, fake_a, extra, param):
-    resp = client.post("/v1/chat/completions", json=chat_body(**extra))
-    err = assert_error_shape(resp, 400, "tools_not_supported")
-    assert err["type"] == "invalid_request_error"
-    assert err["param"] == param
-    assert "not supported yet" in err["message"]
-    assert fake_a.request_count() == 0
-
-
 def test_n_greater_than_one_is_rejected(client, fake_a):
     resp = client.post("/v1/chat/completions", json=chat_body(n=3))
     err = assert_error_shape(resp, 400, "n_not_supported")

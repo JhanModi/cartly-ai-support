@@ -18,6 +18,7 @@ from gateway.breaker import CircuitBreaker
 from gateway.config import ProviderConfig
 from gateway.errors import GatewayError
 from gateway.logs import log_event
+from gateway.tool_signatures import for_provider
 
 UPSTREAM_ERROR_MAX = 500
 MAX_RETRY_AFTER_S = 3600.0
@@ -107,7 +108,8 @@ def build_payload(
     params: dict[str, Any],
     max_tokens: int | None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {"model": provider.model, "messages": messages, **params}
+    payload: dict[str, Any] = {
+        "model": provider.model, "messages": for_provider(messages, provider.thought_signatures), **params}
     if max_tokens is not None:
         payload[provider.max_tokens_param] = max_tokens
     # extra_body is merged last so provider overrides win over client params.

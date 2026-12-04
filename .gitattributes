@@ -1,3 +1,4 @@
 # Python sources are always LF, in the repo and in every checkout. The PII eval
 # fingerprints gateway/pii.py's source; line endings must not change it (D4a.13).
 *.py text eol=lf
+*.bat text eol=crlf

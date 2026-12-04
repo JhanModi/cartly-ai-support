@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Cartly Support</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='18' font-weight='700' fill='white' text-anchor='middle'%3EC%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <span class="brand-name">Cartly Support</span>
+    </div>
+    <p class="summary" id="summary" aria-live="polite"></p>
+  </header>
+
+  <main class="layout">
+    <aside class="inbox" aria-label="Inbox">
+      <div class="tabs" role="tablist">
+        <button class="tab is-active" role="tab" data-folder="waiting" aria-selected="true">
+          Waiting <span class="tab-count" id="count-waiting"></span>
+        </button>
+        <button class="tab" role="tab" data-folder="done" aria-selected="false">
+          Done <span class="tab-count" id="count-done"></span>
+        </button>
+      </div>
+      <ul class="list" id="list" aria-live="polite"></ul>
+    </aside>
+
+    <section class="reader" id="reader" aria-live="polite"></section>
+  </main>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

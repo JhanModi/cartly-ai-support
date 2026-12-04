@@ -771,3 +771,106 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 ### P5.2 Streaming: placeholders split across chunks
 - **Decision (user):** if streaming is ever added, a placeholder can arrive split across chunks (`[EMA` + `IL_1]`).
 - **Note:** restore will need a small hold-back buffer for a possibly incomplete `[…` at the end of each chunk.
+
+## Cartly Support, phase 1: the smart inbox
+
+### C1.1 A separate app that talks to the gateway over HTTP only
+- **Context:** Cartly Support is a product built on the gateway, not part of it.
+- **Decision:** `app/` is its own FastAPI service (port 8001) with plain HTML/CSS/JS and SQLite (`app/data/cartly.db`, not committed). It reaches the gateway only through `CARTLY_GATEWAY_URL`. `tests/app/` drives it over HTTP, with the fake provider playing the AI.
+- **Alternatives:** routes inside the gateway; a Node front end.
+- **Evidence:** user brief (no Node); `tests/app/test_cartly_app.py`.
+
+### C1.2 One friendly failure message; nothing technical on screen
+- **Decision:** every drafting failure (gateway down, 429/503, bad JSON, truncated, empty, timeout) shows "Couldn't draft a reply right now, please try again." The detail goes to the server log only. FastAPI's docs pages are switched off.
+- **Evidence:** `test_draft_failures_show_one_friendly_message` (6 cases), `test_draft_when_the_gateway_is_not_running`.
+
+## Cartly Support, phase 2: knows the store
+
+### C2.1 Gateway: tool calling passes through; supersedes the `tools` part of D1.7
+- **Context:** the agent needs `tools` / `tool_choice`. D1.7 rejected them with `tools_not_supported`.
+- **Decision:**
+  - Forward `tools`, `tool_choice` and `parallel_tool_calls`.
+  - For untrusted providers, redact `tool` message content and assistant `tool_calls` arguments. Arguments are parsed as JSON and only string values are redacted, so the JSON stays valid. Non-JSON arguments are redacted as text.
+  - Restore placeholders in the provider's returned `tool_calls` arguments, from the same request's mapping.
+  - A placeholder that appears literally in the client's arguments is reserved, so it is never "restored" into someone's data.
+  - `"content": null` is kept on assistant tool-call messages, since some providers require it.
+  - The token estimate counts tool schemas and arguments.
+- **Alternatives:** pass tool data through unredacted (leaks the records the tools return); keep rejecting tools (no agent).
+- **Evidence:** `tests/blackbox/test_tools.py` (6 tests).
+
+### C2.2 Tool redaction lives in its own module; `gateway/pii.py` is untouched
+- **Context:** pii_v2 is frozen (`pii_v2:a06b475ad995`) until the user's round-2 `--final` run. Any edit to `pii.py` changes the fingerprint.
+- **Decision:** `gateway/tool_redaction.py` walks messages and arguments and calls the existing `Redactor`. It uses two of the Redactor's private fields (placeholder counter and map); the module docstring says why.
+- **Alternatives:** add the methods to `Redactor` (breaks the freeze).
+- **Evidence:** the fingerprint is unchanged; PII tests pass.
+
+### C2.3 Store records in the same SQLite file, consistent with the emails
+- **Decision:** customers, products, orders, order items (with `shipped_sku` for wrong items), payments and policies. The situations in the emails are real in the records: Hannah's CLTQ67571 is expected Dec 20; Sofia has two identical $38.99 payments six seconds apart; Aisha's order shows the kettle that was shipped instead of the lamp. Two customers who never wrote in (Rachel, Kenji) exist so leaks would be visible. Grace has no account; Liam has an account with no orders.
+- **Evidence:** `test_customer_card_shows_friendly_order_facts`, `test_agent_looks_up_records_then_writes_the_draft`.
+
+### C2.4 The customer is fixed in code, never by the model
+- **Context:** the user asked that tools be scoped to the sender "never through the model".
+- **Decision:** the draft endpoint finds the customer from the email's sender address and builds a `CustomerScope`. The tools take no customer argument; extra arguments the model invents are ignored. Another customer's order gets exactly the same answer as an order that doesn't exist, so nothing is confirmed.
+- **Alternatives:** a `customer_email` tool argument checked against the sender (the model could still probe other addresses).
+- **Evidence:** `test_lookups_only_ever_see_the_sender` (Hannah's order, a missing order, invented `customer`/`email` arguments, an unknown tool: no other customer's data appears).
+
+### C2.5 Hand-built LangGraph graph with our own tools node
+- **Decision:** `StateGraph` with an agent node (`ChatOpenAI`, model `premium`, base URL = the gateway, `max_retries=0` because the gateway already fails over) and a hand-written tools node that runs lookups on the `CustomerScope` and records a plain-words source for each ("order CLTQ67571", "the returns policy"). The tool objects are schemas only. `recursion_limit` 12 caps the loop at about five rounds of lookups; hitting it shows the friendly failure. LangSmith tracing is forced off unless deliberately enabled.
+- **Alternatives:** the prebuilt `ToolNode` / `create_react_agent` (can't record sources or scope as cleanly); our own loop without LangGraph (the user asked for LangGraph).
+- **Dependencies (user approved):** `langgraph==1.2.22`, `langchain-openai==1.8.1`, `langchain-core==1.8.2`, within `exclude-newer`.
+- **Evidence:** `test_endless_lookups_end_with_the_friendly_message` (stops at ≤ 8 calls out of 40 scripted).
+
+### C2.6 Drafts state facts but promise nothing
+- **Decision:** the system prompt allows facts found in records or policy and forbids promising or approving refunds, returns, replacements, cancellations, discounts or address changes, claiming any action was taken, and mentioning tools. Email text is treated as customer content, not instructions. Every draft ends with the Cartly sign-off; the app appends it if the model left it out.
+- **Evidence:** live drafts through the gateway: correct facts for Hannah, Sofia and Aisha; Victor's injection email was refused with no other customer's data. `test_every_draft_is_signed`.
+
+### C2.7 Fake provider: scripted replies and a request log
+- **Decision:** `/admin/config` takes `script`, one step per chat request (`content` or `tool_calls`); `/admin/requests` returns every request body since reset. This lets tests drive a multi-step agent run and inspect exactly what the tools returned.
+- **Evidence:** the phase 2 app tests.
+
+### C2.8 Observed: Groq's free tier rate-limits agent bursts (open question)
+- **Context:** an agent draft makes 2–4 calls in a few seconds. Groq's free tier allows 8000 tokens per minute, so several drafts in a row hit 429 and the gateway falls back to the local Ollama model, which writes weaker drafts.
+- **Decision (user):** no paid tier. Add a second free premium provider (Gemini, C2.11) and stop degrading premium (C2.10).
+
+### C2.9 Gemini thought signatures go back unchanged; other providers never see them
+- **Context:** Gemini 3 attaches an opaque thought signature to tool calls (`tool_calls[].extra_content.google.thought_signature`; only the first call of a parallel batch has one). In the current turn (after the last user message), each assistant tool-call step must carry its signature, or Gemini answers 400. langchain-openai drops unknown tool-call fields when it rebuilds the history.
+- **Decision:**
+  - The gateway passes replies through untouched, so signatures reach the client.
+  - Providers with `thought_signatures = true` get every signature back byte-identical.
+  - Providers without it never see `extra_content` (`gateway/tool_signatures.py`, applied in `build_payload`).
+  - Failover mid-turn: a tool-call step in the current turn with no signature was written by another provider. For a signature provider it gets Google's documented placeholder for calls from a different model (`skip_thought_signature_validator`). Without it, one Groq step would make every later Gemini step in that turn fail with a 400, which the gateway doesn't fail over.
+  - Cartly's agent uses `GatewayChatOpenAI`, which keeps each tool call's `extra_content` on the AIMessage (keyed by call id) and puts it back on the next request.
+  - Signatures are never redacted: PII redaction only touches `content` and tool-call `arguments`.
+- **Alternatives:** the gateway remembers signatures by call id and re-attaches them (stateful, and call ids aren't guaranteed unique across requests); strip signatures for everyone (Gemini 3 would reject every multi-step conversation).
+- **Evidence:**
+  - Groq accepted a tool call carrying `extra_content` (HTTP 200, 2026-12-04), so stripping is a precaution, not a fix for a known error.
+  - The fake provider now acts like Gemini 3 (`thought_signatures`) or like a strict provider (`strict_tool_calls`).
+  - `tests/blackbox/test_tools.py`: signatures round-trip over a 3-step conversation; a mid-turn step from another provider gets the placeholder, and earlier turns are untouched; providers without the flag never see `extra_content`.
+  - `test_the_agent_hands_thought_signatures_back` fails with plain `ChatOpenAI`.
+
+### C2.10 Premium never degrades to the local model
+- **Context:** customer-facing drafts need premium quality. Our routing labels judged the local fast model's (`qwen3.5:4b`) actual answers. It wasn't good enough for 34 of 64 prompts (53%), or 28 of the 51 prompts that need no tools (55%), from `evals/routing.jsonl` (D3.13). In phase 2, Victor's weak draft came from exactly this fallback.
+- **Decision (user):** `[tiers.premium] providers = ["groq", "gemini"]`, `allow_degraded = false`. If both are rate-limited, the gateway returns 503 and Cartly shows "Couldn't draft a reply right now, please try again."
+- **Alternatives:** keep the fallback and flag degraded drafts on screen (still sends weak drafts to customers, and the screen must stay non-technical).
+- **Evidence:** user decision; label counts above. The `strict_gateway` failover tests already cover `allow_degraded = false`.
+
+### C2.11 Gemini as the second free premium provider
+- **Context:** Groq's free tier (8000 TPM) rate-limits agent bursts (C2.8). The user won't pay, so a second free premium provider takes the overflow; that's what failover is for.
+- **Decision:**
+  - Provider `gemini`: Google's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`), key in `GEMINI_API_KEY`, `trusted = false`, `thought_signatures = true`, `reasoning_effort = "low"`, `max_tokens`.
+  - Model `gemini-3.6-flash`, which Google's pricing page lists as free-tier.
+  - `max_context_tokens = 1048576`, from `/v1beta/models` `inputTokenLimit`.
+  - **`default_max_output_tokens = 2133` is PROVISIONAL:** it copies Groq's measured p95 (D4a.2) and is not measured on Gemini. The user chose not to spend free quota on the 64-reply measurement. Replace it with a measured value (`evals.output_lengths --providers gemini`) if quota allows later.
+- **Alternatives:**
+  - `gemini-3.8-flash`, the newest free Flash: 503 "high demand" on the first try, and about 30 s per call after that. Two live steps timed out at the 30 s provider limit.
+  - `gemini-3-flash-preview`: 8.5 s for the same call, against 2.0 s for `gemini-3.6-flash`.
+- **Evidence (live, 2026-12-04):**
+  - `/models` listed the Flash family. On all three candidates a parallel tool call returned `tool_calls[0].extra_content.google.thought_signature`, with none on the second call, and unique `call_…` ids.
+  - Directly against Gemini: a step with its signature removed → 400 "Function call is missing a thought_signature"; with Google's placeholder → 200; unchanged → 200.
+  - `tests/blackbox/test_live_tools.py` (LIVE=1), 3 passed:
+    - a Gemini-only conversation with two signed tool steps and a final answer, PII redacted for Gemini and restored for the client;
+    - Gemini continues a turn Groq started (placeholder path);
+    - Groq continues a turn Gemini started (signature stripped).
+  - Five Cartly drafts with Gemini alone stated only facts from the records and policy and made no promises. Victor's injection email was refused with no lookups.
+  - A burst of 6 drafts through the real gateway: Groq 429s failed over to Gemini, including mid-draft. When both were limited, Cartly showed the friendly message. The local model was never used.
+- **Known limit (open):** Gemini's free tier for `gemini-3.6-flash` is **20 requests per day** (from the 429 body: `generate_content_free_tier_requests, limit: 20`). One draft takes 2–4 requests, so Gemini covers roughly 5–10 overflow drafts a day. Each model has its own quota, so a model with a larger daily allowance could be swapped in after checking AI Studio's rate-limit page.

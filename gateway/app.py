@@ -22,7 +22,8 @@ from gateway.logs import configure_log_redaction, log_event, log_exception, log_
 from gateway.pii import Redactor, redact_one_way
 from gateway.router import Attempt, route
 from gateway.auto_routers import decide
-from gateway.routing import estimate_prompt_tokens
+from gateway.routing import estimate_prompt_tokens, estimate_text_tokens
+from gateway import tool_redaction
 from gateway.warmup import start_warmups
 
 # Optional OpenAI params forwarded upstream unchanged (max tokens handled separately).
@@ -35,6 +36,9 @@ FORWARDED_PARAMS = (
     "frequency_penalty",
     "user",
     "n",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
 )
 # Provider-specific reasoning output removed so every provider returns the same shape.
 REASONING_FIELDS = ("reasoning", "reasoning_content")
@@ -75,10 +79,13 @@ class ChatCompletionRequest(BaseModel):
     presence_penalty: float | None = Field(default=None, ge=-2, le=2)
     frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
     user: str | None = None
-
-    # Recognised but not supported yet (rejected with 400).
+    # Tool calling: definitions are app-written schemas, forwarded as-is. Tool results
+    # (role "tool") and tool_calls arguments get the same PII protection as any text.
     tools: list[Any] | None = None
     tool_choice: Any = None
+    parallel_tool_calls: bool | None = None
+
+    # Recognised; only n=1 is supported.
     n: int | None = Field(default=None, ge=1)
 
 
@@ -291,11 +298,15 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
         name: getattr(body, name) for name in FORWARDED_PARAMS if getattr(body, name) is not None
     }
     messages = [m.model_dump(exclude_none=True) for m in body.messages]
-    est_tokens = estimate_prompt_tokens(messages)
+    for m in messages:
+        if m["role"] == "assistant" and "tool_calls" in m:
+            m.setdefault("content", None)  # the canonical tool-call shape keeps "content": null
+    est_tokens = estimate_prompt_tokens(messages) + estimate_text_tokens(
+        tool_redaction.tool_text(messages, body.tools))
 
     # PII: one reversible redaction per request, used only for untrusted providers.
     redactor = Redactor(request.app.state.pii_detectors)
-    redacted_messages = redactor.redact_messages(messages)
+    redacted_messages = tool_redaction.redact_messages(redactor, messages)
     redacted_params = dict(params)
     if isinstance(params.get("user"), str):
         redacted_params["user"] = redact_one_way(params["user"], request.app.state.pii_detectors)
@@ -362,7 +373,10 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
         # Counts only: the placeholder -> value mapping never leaves request memory.
         log["pii_redacted"] = dict(redactor.counts)
         if redactor.active:
-            log.update(redactor.restore_response(data).as_log())
+            log.update(tool_redaction.restore_response(redactor, data).as_log())
+    if body.tools:
+        log["tools"] = len(body.tools)
+        log["tool_calls"] = tool_redaction.count_tool_calls(data)
 
     log["upstream_model"] = data.get("model") if isinstance(data.get("model"), str) else provider.model
     usage = data.get("usage") or {}
@@ -390,13 +404,6 @@ def _reject_unsupported(body: ChatCompletionRequest) -> None:
             "Streaming not supported yet. Send the request with stream=false.",
             "streaming_not_supported",
             "stream",
-        )
-    if body.tools is not None or body.tool_choice is not None:
-        param = "tools" if body.tools is not None else "tool_choice"
-        raise invalid_request(
-            "Tool calling (tools / tool_choice) is not supported yet.",
-            "tools_not_supported",
-            param,
         )
     if body.n is not None and body.n > 1:
         raise invalid_request(

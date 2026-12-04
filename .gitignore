@@ -7,3 +7,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 *.egg-info/
+
+# Cartly Support local data (recreated by: uv run python -m app.seed)
+app/data/

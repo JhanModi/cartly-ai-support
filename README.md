@@ -18,8 +18,11 @@ Design decisions and the experiments behind them are in [docs/decisions.md](docs
     `frequency_penalty`, `user`, `n` (only `n=1`).
   - `max_tokens` or `max_completion_tokens` is accepted and sent under the name each provider
     expects (`max_tokens_param`). Sending both with different values returns 400 `conflicting_parameters`.
+  - Tool calling: `tools`, `tool_choice` and `parallel_tool_calls` are forwarded. For untrusted
+    providers, PII in `tool` messages and in assistant `tool_calls` arguments is redacted (JSON-aware),
+    and placeholders in the provider's returned `tool_calls` arguments are restored.
   - Rejected with 400 "not supported yet": `stream=true` (`streaming_not_supported`),
-    `tools` / `tool_choice` (`tools_not_supported`), `n > 1` (`n_not_supported`).
+    `n > 1` (`n_not_supported`).
   - Any other unknown field is ignored (not forwarded) and named in the log line as `ignored_params`.
   - Message roles: `system`, `developer`, `user`, `assistant`, `tool`.
   - Reasoning fields (`reasoning`, `reasoning_content`) are removed from responses, so every provider
@@ -58,7 +61,7 @@ Upstream error messages are **never** returned to clients. They are logged with 
 |---|---|---|
 | Malformed body / invalid JSON | 400 | `invalid_request` |
 | Unknown `model` | 400 | `model_not_found` (message lists the valid names) |
-| Unsupported feature | 400 | `streaming_not_supported`, `tools_not_supported`, `n_not_supported` |
+| Unsupported feature | 400 | `streaming_not_supported`, `n_not_supported` |
 | Both max token params, different values | 400 | `conflicting_parameters` |
 | Upstream 400/404/422 (no failover) | same | `upstream_rejected` |
 | Request fits no provider's context window | 400 | `context_length_exceeded` |
@@ -218,6 +221,7 @@ max_context_tokens = 131072           # optional context-window guard
 default_max_output_tokens = 2048      # optional output cap when the client sends none
 trusted = false                       # optional, default false: gets PII-redacted text
 warmup = false                        # optional: background 1-token request at startup
+thought_signatures = false            # optional: true = send Gemini 3 tool-call signatures back
 
 [providers.extra_body]                # optional, merged last: wins over client params
 reasoning_effort = "low"
@@ -226,22 +230,31 @@ reasoning_effort = "low"
 providers = ["ollama", "groq"]        # ordered; failover stays within the list
 
 [tiers.premium]
-providers = ["groq", "ollama"]
-allow_degraded = true                 # false: never serve premium from a fast provider
+providers = ["groq", "gemini"]
+allow_degraded = false                # true: premium may fall back to a fast provider
 
 [pii]                                 # optional company-specific detectors (Python regex)
 custom = [{type = "CUSTOMER_ID", pattern = '(?i)\bcustomer\s*#\s*\d+'}]
 ```
 
-The default config has two providers:
+The default config has three providers:
 - **groq**: premium, `openai/gpt-oss-120b`, 131072-token window, `reasoning_effort = "low"`.
+- **gemini**: premium, `gemini-3.6-flash` on Google's free tier via its OpenAI-compatible endpoint,
+  `reasoning_effort = "low"`, untrusted. `thought_signatures = true`: Gemini 3 signs tool calls
+  (`tool_calls[].extra_content.google.thought_signature`) and rejects a later step whose signature
+  is missing. The gateway sends signatures back to Gemini unchanged and never to other providers.
+  A tool-call step another provider wrote (failover mid-turn) gets Google's placeholder signature.
+  Its free tier is small (20 requests a day for this model), so it's the overflow for Groq, not the main provider.
 - **ollama**: fast, `http://127.0.0.1:11434/v1`, `qwen3.5:4b`, 4096-token window (Ollama's runtime context, not the model card's).
   `reasoning_effort = "none"` turns thinking off, and `keep_alive = -1` keeps the model loaded.
   Free the memory with `ollama stop qwen3.5:4b`. `trusted = true` (local: gets original text) and
   `warmup = true`: at startup a background 1-token request loads the model, logged as `provider_warmup`
   with `outcome` (`ok`, `timeout`, `error`, `cancelled`) and `latency_ms`. It never delays startup or
   `/health`, never fails the gateway and never touches the breaker.
-- Both have a `default_max_output_tokens` set from their own measured p95 reply length (D4a.2).
+- groq and ollama have a `default_max_output_tokens` set from their own measured p95 reply length
+  (D4a.2). gemini uses Groq's value (2133) provisionally, unmeasured (C2.11).
+- The premium tier is groq then gemini with `allow_degraded = false`: the local model never
+  answers premium requests. If both are rate-limited, the request gets 503 (C2.10).
 
 Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhost` may resolve to IPv6 first.
 
@@ -254,6 +267,7 @@ Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhos
 | Variable | Default | Meaning |
 |---|---|---|
 | `GROQ_API_KEY` | none | key for the `groq` provider (any name works, set via `api_key_env`) |
+| `GEMINI_API_KEY` | none | key for the `gemini` provider (free tier, from Google AI Studio) |
 | `GATEWAY_PROVIDERS_FILE` | `providers.toml` | provider and tier config path |
 | `GATEWAY_TOTAL_TIMEOUT_S` | 45 | deadline across all attempts of one request |
 | `GATEWAY_BREAKER_THRESHOLD` | 3 | consecutive failures that open a provider's breaker |
@@ -311,8 +325,41 @@ evals/           routing eval (routing.jsonl, routing.py, split.py, label.py, te
                  PII eval (pii.jsonl, pii.py, pii_runs.jsonl), output_lengths.py (+ .jsonl)
 docs/            decisions.md: one entry per design decision
 tests/blackbox/  tests that only talk HTTP to the running processes
+app/             Cartly Support: AI-assisted support inbox on top of the gateway
+tests/app/       Cartly Support tests (HTTP only; the fake provider plays the AI)
 providers.toml   providers and tiers
+start.bat        starts the gateway + Cartly Support and opens the browser
 ```
+
+## Cartly Support (app/)
+An AI-assisted support inbox for Cartly, a fictional online store. It's built in phases,
+and each phase ends with a usable web screen.
+
+Phase 1, the smart inbox: Waiting and Done tabs, unread dots, and an AI draft for every
+email. Drafts come from the gateway with `model: "premium"`; they never invent dates, prices
+or refund decisions. You can edit a draft, regenerate it, or send it. Sending is simulated:
+the email just moves to Done.
+
+Phase 2, knows the store: the same SQLite file holds customers, orders, payments, products
+and the store policy. Beside each email is a customer card (name, orders, status, expected or
+delivered date). Drafts come from an agent (`app/agent.py`, a hand-built LangGraph
+`StateGraph` with `ChatOpenAI` pointed at the gateway) that can look up the sender's own
+orders and payments and the policy. The customer is fixed in code from the sender's address,
+so the agent can't read anyone else's records. Under each draft a quiet "Based on ..." line
+names what it used. Drafts may state facts but never promise refunds or claim actions.
+Plain-English explainer: [docs/explainers/phase2.md](docs/explainers/phase2.md).
+
+```
+start.bat                                    :: Windows: gateway + app, opens the browser
+uv run uvicorn app.main:app --port 8001      # or just the app (gateway on 8000)
+uv run python -m app.seed                    # reset the inbox and store records
+```
+- **Data:** `app/data/cartly.db` (SQLite, not committed). It is created on first start.
+- **Settings:**
+  - `CARTLY_GATEWAY_URL` (default `http://127.0.0.1:8000/v1`);
+  - `CARTLY_DB`;
+  - `CARTLY_GATEWAY_MODEL` (default `premium`);
+  - `CARTLY_DRAFT_TIMEOUT_S` (default 60, per gateway call).
 
 ## Setup
 Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 if needed.
@@ -321,7 +368,7 @@ Dependencies are pinned, and `[tool.uv] exclude-newer` only allows releases at l
 ```
 uv sync
 ```
-Copy `.env.example` to `.env` and set `GROQ_API_KEY`:
+Copy `.env.example` to `.env` and set `GROQ_API_KEY` and `GEMINI_API_KEY`:
 
 ```powershell
 Copy-Item .env.example .env      # PowerShell
@@ -349,7 +396,11 @@ uv run uvicorn fake_provider.app:app --port 9000
 Point a provider's `base_url` at `http://127.0.0.1:9000/v1`; any model works, and `api_key_env` can be empty.
 Controls:
 - env vars `FAKE_FAIL_STATUS` and `FAKE_DELAY_MS`;
-- `POST /admin/config` (`fail_status`, `fail_count`, `delay_ms`, `error_message`, `error_code`, `retry_after`, `invalid_json`, `reasoning`, `truncate_at`);
+- `POST /admin/config` (`fail_status`, `fail_count`, `delay_ms`, `error_message`, `error_code`, `retry_after`, `invalid_json`, `reasoning`, `truncate_at`, `reply`, `script`). A `script` is a list of
+  steps, one per chat request: `{"content": "..."}` or `{"tool_calls": [{"name", "arguments"}]}`.
+  `thought_signatures: true` acts like Gemini 3 (signs tool calls, 400 on a missing signature);
+  `strict_tool_calls: true` rejects tool calls that carry `extra_content`;
+- `GET /admin/requests` (bodies of every chat request since the last reset);
 - `POST /admin/reset`, `GET /admin/stats`, `GET /admin/last_request`.
 
 ## Tests

@@ -12,7 +12,10 @@ Built in small, numbered steps.
 ## Layout
 - `gateway/` — the service.
 - `fake_provider/` — test double that mimics the OpenAI chat completions API.
-- `tests/blackbox/` — tests.
+- `tests/blackbox/` — gateway tests.
+- `app/` — Cartly Support, an AI-assisted support inbox for a fake store, built
+  in phases on top of the gateway (talks to it over HTTP only).
+- `tests/app/` — app tests.
 
 ## Testing rules
 - **Black-box rule:** tests in `tests/blackbox/` may ONLY talk to the gateway
@@ -20,8 +23,19 @@ Built in small, numbered steps.
 - Tests use `fake_provider` by default.
 - Tests that hit a real provider are marked `@pytest.mark.live` and are skipped
   unless `LIVE=1` is set.
+- `tests/app/` drive the Cartly app over HTTP. The AI behind it is the fake
+  provider (or an unreachable URL for failure cases); never a real provider
+  unless marked `live`.
 - Must work on Windows (cmd/PowerShell) as well as POSIX: start subprocesses via
   `sys.executable`, terminate them reliably, no shell-specific syntax.
+
+## Cartly Support app (every phase)
+- Each phase ends with a clean, minimal, good-looking web UI that an end user
+  can operate. Nothing technical on screen: no model names, tokens, headers,
+  logs, test results or error codes.
+- Keep your own tests, but only report them to the user if something fails.
+- Summaries to the user: short and plain, focused on what they can now see and
+  do in the app.
 
 ## Secrets
 - Secrets live in `.env` only. `.env` is in `.gitignore`. Keep `.env.example`
