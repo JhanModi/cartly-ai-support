@@ -24,7 +24,7 @@ MODEL_NAMES = (AUTO, *TIER_NAMES)
 
 # Which router decides model="auto" (GATEWAY_AUTO_ROUTER).
 AUTO_ROUTERS = ("rules_v1", "rules_v2", "llm_judge", "always_premium", "always_fast")
-DEFAULT_AUTO_ROUTER = "rules_v1"
+DEFAULT_AUTO_ROUTER = "always_premium"  # chosen by the step 3b experiment (D3b.9)
 DEFAULT_JUDGE_TIMEOUT_MS = 1000
 
 

@@ -301,3 +301,19 @@ def test_rules_v2_multi_turn_is_premium(rules_v2_gateway, fake_a, fake_b):
         ],
     }, timeout=15)
     assert resp.headers["x-gateway-route"] == "auto>premium:rules_v2/veto_multi_turn"
+
+
+def test_default_router_is_always_premium(fake_a_service, fake_b_service, fake_a, fake_b, tmp_path):
+    # Empty value = unset, and it also stops a GATEWAY_AUTO_ROUTER in .env from applying.
+    gw = start_gateway(
+        tmp_path,
+        [provider_a(fake_a_service.url), provider_b(fake_b_service.url)],
+        {**BASE_GATEWAY_ENV, "GATEWAY_AUTO_ROUTER": ""},
+        TIERS,
+    )
+    try:
+        resp = _auto(gw.url, "hi")
+        assert resp.headers["x-gateway-route"] == "auto>premium:always_premium/fixed"
+        assert resp.headers["x-gateway-provider"] == "b"
+    finally:
+        _stop(gw.process)

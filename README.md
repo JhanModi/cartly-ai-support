@@ -6,8 +6,8 @@ Apps talk to the gateway exactly as they would talk to OpenAI. Each request goes
 tried in order with failover, circuit breakers and a context-window guard. Responses come
 back in OpenAI format with consistent errors, tracing headers and structured logs.
 
-**Status: step 3 of 8.** Tiers, rule-based auto routing, context-window guard,
-failover and circuit breakers. Non-streaming chat completions only.
+**Status: step 3b of 8.** Tiers, selectable `auto` routers (evaluated on a held-out split),
+context-window guard, failover and circuit breakers. Non-streaming chat completions only.
 Design decisions and the experiments behind them are in [docs/decisions.md](docs/decisions.md).
 
 ## Features
@@ -36,7 +36,7 @@ Design decisions and the experiments behind them are in [docs/decisions.md](docs
 | `x-gateway-latency-ms` | total time in the gateway |
 | `x-gateway-cache` | always `miss` for now |
 | `x-gateway-attempts` | chat requests only: each provider tried and its result, e.g. `groq:503,ollama:200` |
-| `x-gateway-route` | how the tier was chosen: `fast:explicit`, `premium:explicit`, or `auto>fast:short_simple` |
+| `x-gateway-route` | how the tier was chosen: `fast:explicit`, `premium:explicit`, or `auto>{tier}:{router}/{reason}`, e.g. `auto>premium:llm_judge/verdict` |
 | `x-gateway-degraded` | `true` when a `premium` request was served by a fast-class provider |
 | `x-gateway-truncated` | `context_window` when the reply was cut off by a context window and no provider did better |
 | `Retry-After` | on an all-failed 503, when every tried provider has a known wait |
@@ -69,19 +69,24 @@ Upstream error messages are **never** returned to clients. They are logged with 
   - Failover stays within the list.
   - A premium request served by a fast-class provider gets `x-gateway-degraded: true`.
   - With `allow_degraded = false` on the tier it gets 503 instead.
-- **`auto`:** a deterministic rule-based classifier picks the tier. First match wins:
+- **`auto`:** the router set by `GATEWAY_AUTO_ROUTER` picks the tier. **Default: `always_premium`.**
+  It was chosen by the step 3b experiment (decisions D3b.1–D3b.9): on the held-out test
+  split, no router that sends work to fast met the fixed bar (under-routing ≤ 15%).
 
-  | Rule | Route : reason |
-  |---|---|
-  | estimated tokens > 3000 | `premium:long_context` |
-  | code fence, code-like text or a stack trace, or a "write/debug/fix … code/function/query" ask | `premium:code` |
-  | analyze / step by step / compare / pros and cons / trade-off / evaluate / plan / design / why … | `premium:complex_ask` |
-  | more than 6 user turns | `premium:long_conversation` |
-  | translate / summarize / extract / classify / rewrite / proofread | `fast:simple_task` |
-  | estimated tokens < 300 | `fast:short_simple` |
-  | anything else | `fast:no_complex_signals` |
+  | Router | How it decides | Reasons in `x-gateway-route` |
+  |---|---|---|
+  | `always_premium` (default) | always premium | `fixed` |
+  | `always_fast` | always fast | `fixed` |
+  | `rules_v1` | step 3 rules, default fast: long context / code / complex words / >6 turns → premium | `long_context`, `code`, `complex_ask`, `long_conversation`, `simple_task`, `short_simple`, `no_complex_signals` |
+  | `rules_v2` | default premium; vetoes (money, legal, code, multi-turn, …) then 9 narrow fast patterns, each citing dev rows | `veto_*`, `evidence_*`, `default_premium`, `long_context` |
+  | `llm_judge` | asks the local fast model (thinking off) for one word, `fast` or `premium`; any error, timeout (`GATEWAY_JUDGE_TIMEOUT_MS`), unparseable reply or open breaker → premium | `verdict`, `timeout`, `error`, `unparseable`, `unavailable`, `long_context` |
 
-  The decision is shown in `x-gateway-route` (e.g. `auto>premium:code`) and logged as `tier` and `route_reason`.
+  The header is `auto>{tier}:{router}/{reason}`, e.g. `auto>premium:always_premium/fixed`. Logged as
+  `tier`, `auto_router`, `route_reason`, plus `judge_outcome`, `judge_ms` and `judge_error` for the judge.
+  - **llm_judge safety:** user text is wrapped as data in `<request>…</request>`, planted tags are
+    neutralised, long inputs are truncated (first 1500 + last 500 chars), and anything over 3000
+    estimated tokens skips the judge. Users *can* steer the judge. The worst case is forcing
+    premium, which costs money but not quality.
 - **Context-window guard:**
   - The gateway estimates prompt tokens: ASCII chars ÷ 4, each non-ASCII char counted as 1 token, plus a small per-message overhead.
   - It adds a reply reserve: the client's max tokens, or `GATEWAY_DEFAULT_OUTPUT_RESERVE`.
@@ -96,17 +101,22 @@ Upstream error messages are **never** returned to clients. They are logged with 
 
 ### Routing eval
 ```
-uv run python -m evals.routing
+uv run python -m evals.routing                       # dev split (default)
+uv run python -m evals.routing --split test --final  # once per frozen candidate
 ```
-- `evals/routing.jsonl` holds hand-labeled prompts (`"label": "fast" | "premium"`).
-- The script reports accuracy, a confusion matrix, and the two error types separately:
-  **under-routed** (needed premium, sent to fast = quality risk) and **over-routed**
-  (fast was enough, sent to premium = wasted cost).
-- Unlabeled rows are counted but not shown.
+- `evals/routing.jsonl` holds hand-labeled prompts: `label` (`fast` | `premium`), `note`,
+  `needs_tools`, and `split` (`dev` | `test`, assigned once by `python -m evals.split`).
+- For each router (`always_fast` and `always_premium` baselines, `rules_v1`, `rules_v2`, `llm_judge`)
+  it reports accuracy, **under-routing** (premium-labeled rows sent to fast = quality risk),
+  **premium share** (rows sent to premium = cost proxy), both with Wilson 95% intervals, and
+  added latency p50/p95. Results are given for all rows, needs_tools rows and the rest.
+- Error lists show each row's note; `[bracketed]` note tags are counted.
+- The header shows the fast tier's model and `extra_body`, and warns if they differ from the
+  config the labels were judged on (`evals/labels.meta.json`).
+- **Test discipline:** `--split test` requires `--final`, a clean commit of the router code, and
+  a router fingerprint not already scored. Every final run is logged in `evals/test_runs.jsonl`.
+  llm_judge needs Ollama running; otherwise it is reported as skipped.
 - Rows may use `"prompt": "..."` instead of `messages`, and `id`/`category` are optional.
-- `"needs_tools": true` marks requests that need data access or actions (order lookups,
-  account changes, internal docs). Accuracy and the error lists are reported for all rows,
-  needs_tools rows, and the rest.
 
 ### Labeling helper
 With the gateway running (`uv run uvicorn gateway.app:app --host 127.0.0.1 --port 8000`):
@@ -169,6 +179,9 @@ Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhos
 | `GATEWAY_BREAKER_THRESHOLD` | 3 | consecutive failures that open a provider's breaker |
 | `GATEWAY_BREAKER_COOLDOWN_S` | 30 | how long an opened breaker skips the provider |
 | `GATEWAY_DEFAULT_OUTPUT_RESERVE` | 512 | reply tokens reserved by the context guard when the client sets no max tokens |
+| `GATEWAY_AUTO_ROUTER` | `always_premium` | router for `model="auto"`: `always_premium`, `always_fast`, `rules_v1`, `rules_v2`, `llm_judge` |
+| `GATEWAY_JUDGE_TIMEOUT_MS` | 1000 | llm_judge time budget; on timeout the request goes premium |
+| `GATEWAY_JUDGE_PROVIDER` | first fast-class provider of the fast tier | provider the llm_judge asks |
 
 ## Failover and circuit breakers
 - **Fail over** (try the next provider in the tier) on: connection error, timeout, 429, 5xx,
@@ -195,10 +208,10 @@ Local URLs use `127.0.0.1` rather than `localhost`, because on Windows `localhos
 
 ## Logging
 One JSON line per request on stdout (`"event": "request"`):
-`request_id, provider, requested_model, tier, route_reason, upstream_model, status,
+`request_id, provider, requested_model, tier, auto_router, route_reason, upstream_model, status,
 latency_ms, est_prompt_tokens, prompt_tokens, completion_tokens, reasoning_tokens, degraded,
-attempts[{provider, status, latency_ms, upstream_error}]`, plus `ignored_params`, `truncated`
-and `error_code` when relevant. Separate lines are written for `providers_disabled` (WARNING,
+attempts[{provider, status, latency_ms, upstream_error}]`, plus `ignored_params`, `truncated`,
+`judge_outcome` / `judge_ms` / `judge_error` and `error_code` when relevant. Separate lines are written for `providers_disabled` (WARNING,
 at startup) and `upstream_auth_failed` (ERROR).
 
 > **PII warning:** `upstream_error` holds the provider's raw error text, which can echo parts of
@@ -207,10 +220,11 @@ at startup) and `upstream_auth_failed` (ERROR).
 
 ## Layout
 ```
-gateway/         the service (FastAPI + httpx); routing.py = token estimate + auto classifier
+gateway/         the service (FastAPI + httpx); routing.py = token estimate + rules_v1/v2,
+                 judge.py = llm_judge, auto_routers.py = GATEWAY_AUTO_ROUTER dispatch
 fake_provider/   controllable fake OpenAI endpoint used by the tests
 examples/        quickstart using the official openai SDK
-evals/           routing eval (routing.jsonl, routing.py, label.py)
+evals/           routing eval (routing.jsonl, routing.py, split.py, label.py, test_runs.jsonl)
 docs/            decisions.md: one entry per design decision
 tests/blackbox/  tests that only talk HTTP to the running processes
 providers.toml   providers and tiers

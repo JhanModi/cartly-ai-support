@@ -414,6 +414,55 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - **Header:** the fast tier's provider, model and `extra_body`, checked against `evals/labels.meta.json` (the config the labels were judged on). It warns if they differ.
   - The default is `--split dev`.
 
+### D3b.9 Test results and the chosen router: `always_premium`
+- **Context:** this is the single final run on the test split (27 rows: 15 premium, 12 fast), at commit `a2e8db9`, with all candidates frozen. It's logged in `evals/test_runs.jsonl`. Labels were judged on the same fast config (`qwen3.5:4b`, `reasoning_effort=none`).
+- **Results, test, all rows** (95% Wilson intervals; latency is what the router adds, warm model):
+
+  | Router | Accuracy | Under-routing | Premium share | p50 ms | p95 ms |
+  |---|---|---|---|---|---|
+  | always_fast | 44.4% | 100.0% (15/15) [80–100] | 0.0% (0/27) [0–12] | 0.01 | 0.04 |
+  | always_premium | 55.6% | **0.0% (0/15) [0–20]** | 100.0% (27/27) [88–100] | 0.01 | 0.04 |
+  | rules_v1 | 44.4% | 86.7% (13/15) [62–96] | 14.8% (4/27) [6–32] | 0.04 | 0.42 |
+  | rules_v2 | 55.6% | **0.0% (0/15) [0–20]** | 100.0% (27/27) [88–100] | 0.02 | 0.10 |
+  | llm_judge | **66.7%** | 26.7% (4/15) [11–52] | **59.3% (16/27) [41–75]** | 211 | 268 |
+
+  - **needs_tools rows (4):** llm_judge 0/2 under-routed. rules_v1 2/2.
+  - **Other rows (23):** llm_judge 4/13 under-routed (30.8%).
+  - The judge parsed all 27 verdicts, with no timeouts or errors. Its warm-up call took 524 ms.
+- **Decision:** apply D3b.1 as written.
+  - **Met the bar (≤ 15% under-routing):** `always_premium` and `rules_v2`.
+  - Both have a 100% premium share and 0% under-routing, so the simpler router wins the tie.
+  - **`GATEWAY_AUTO_ROUTER` now defaults to `always_premium`.** `model: "auto"` means premium until a router beats it on fresh data. `model: "fast"` still reaches the fast tier explicitly.
+- **What the numbers say:**
+  - **rules_v2 overfit.** On dev, 13/37 rows matched a fast pattern. On test, 0/27 did, so it collapsed into always_premium. With patterns this narrow, each one backed by one or two dev rows, the evidence didn't transfer to new wording. "Fast only on positive evidence" is safe, but on 37 rows it buys nothing.
+  - **llm_judge is the only candidate that saved cost:** about 41% of rows went to fast, at 66.7% accuracy. But it under-routed 4 rows:
+    - r10: incident summary; fast invented follow-up actions.
+    - r21: "out of office" in Portuguese; fast gave a wrong translation.
+    - r26: years of experience from a resume; fast's arithmetic was inconsistent.
+    - r30: `git stash`; fast's workflow was incomplete.
+    
+    These are short, plain-looking asks where the 4B model's answer happened to be wrong. A routing judge can't tell that from the request alone.
+  - rules_v1 is ruled out at 87% under-routing, confirming the dev finding.
+- **Confidence caveat (n=64, test n=27):**
+  - One row moves under-routing by 6.7 points.
+  - The judge's 26.7% has an interval of [11%, 52%], which includes the 15% bar. So it would be wrong to claim it can never meet the bar, and equally wrong to claim it does.
+  - always_premium's 0/15 has an upper bound of 20%, so even "0% under-routing" here only says "probably below 20%".
+  - All of this is one labeller, one fast model and one prompt mix. Treat the table as a direction, not a measurement.
+- **The test split is now spent.** Any new candidate, including a revised judge rubric, needs a **fresh labeled holdout**. Re-scoring this test set after looking at its errors would make it a second dev set. `--final` refuses unchanged fingerprints, but a changed rubric would get through, so this rule is procedural.
+- **Alternatives:**
+  - Pick llm_judge anyway, for 41% cost savings. It breaks the fixed criterion: 4 quality misses in 15.
+  - Lower the bar after seeing the results. That would be p-hacking.
+
+### D3b.10 Routing is parked until two conditions hold
+- **Context:** no candidate met the bar (D3b.9). The fast tier (`qwen3.5:4b`) gets short, plain-looking asks wrong often enough that even a decent judge under-routes: r10, r21, r26, r30. The bottleneck is the fast model, not the router.
+- **Decision (user):** don't build P4.4 now. **Revisit auto routing only when both hold:**
+  1. **A stronger fast tier** is configured, e.g. `gpt-oss-20b`. All existing labels describe `qwen3.5:4b`'s output (`evals/labels.meta.json`), so a new fast model means relabeling with `evals.label`.
+  2. **A freshly labeled holdout** exists. The step 3b test split is spent.
+
+  Until then, `auto` stays `always_premium`. rules_v2 and llm_judge stay in the code, selectable with `GATEWAY_AUTO_ROUTER` and covered by tests, so the next experiment can reuse the harness, split tool and D3b.1 criterion as they are.
+- **Alternatives:** label a new holdout for the current fast model now (P4.4). Deferred, because a judge can't fix fast-model answers that are wrong.
+- **Evidence:** D3b.9 test table and its under-routed rows.
+
 ## Pending for step 4 (recorded, not built)
 
 ### P4.1 Background warm-up at startup
@@ -428,3 +477,12 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 ### P4.3 Non-English routing keywords
 - **Context:** the classifier's keyword rules are English-only. For example, the French row's `pourquoi` ("why") won't match the `why` rule.
 - **Proposal:** none yet. Wait for the labeled eval data. If the under-routed non-English rows show keyword misses, add per-language keyword lists. Otherwise, rely on length and structure signals.
+
+### P4.4 Fresh holdout before any new auto router (deferred: see D3b.10)
+- **Context:** the step 3b test split is spent (D3b.9). llm_judge was the only candidate that saved cost: about 41% of rows sent to fast, but 4/15 under-routed, with an interval [11, 52] that straddles the 15% bar.
+- **Status:** not for step 4. Do it only alongside a stronger fast tier (D3b.10).
+- **Proposal:** label about 60–100 new prompts the same way (`evals.label`, fast-tier output), split them, and use the old 64 rows as the dev set for a `judge_v2` rubric and threshold work. Score once on the new holdout under the same D3b.1 criterion.
+
+### P4.5 Fast tier can run away on multi-step maths
+- **Context:** test row r43 (prorated licence billing) carries the note `[timeout]`. The fast tier hit the 45 s gateway deadline reproducibly, and direct Ollama testing showed long repetitive reasoning even with `reasoning_effort=none`.
+- **Proposal:** a per-tier output cap or a shorter fast-tier timeout so a runaway fails over quickly, plus a black-box test with a slow fake. Needs a measurement first.
