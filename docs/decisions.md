@@ -513,11 +513,13 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Groq notes:**
   - The first run lost 15 of 64 groq rows: 13 to free-tier 429s and 2 to dropped connections. They included the longest prompts (r35, r43, r46), so the first p95 was biased low. `--only-failed` (with 429 backoff) re-measured exactly those 15. All 64 are now in the file; the p95 happened to stay 2133.
   - Three replies stopped at exactly 3072 completion tokens with **no** cap sent, which points to a Groq-side default output limit. Those three are the top ranks (p95 is rank 61 of 64), so the limit doesn't affect the p95.
-  - Groq answers fast (p50 1.6 s, max 10 s), so its cap is about cost and tail length, not the deadline.
-- **Deadline check:** at the warm-model rate (~63–72 tok/s), 1442 tokens take about 20–23 s, inside the 45 s deadline with room for a failover.
-  - **Caveat:** throughput in this run was bimodal: p10 / p50 / p90 = 23 / 26 / 72 tok/s. The early rows ran at ~72 tok/s; most later rows at ~26 tok/s, while my test suite was running on the same machine. Six ollama replies took over 45 s in this run.
-  - Token counts don't depend on speed, so the caps are sound. The latency numbers from this run are not a measurement of Ollama.
-- **Side effect:** the context guard reserves the cap, so ollama (4096 window) now takes prompts up to about 2650 estimated tokens instead of about 3580 with the old 512 reserve. Longer prompts go to groq. A client that sends its own smaller `max_tokens` still gets the larger prompt budget.
+  - **Decision (user):** record the 3072 stop; no change.
+- **Latency figures from this run are INVALID (user decision).** The token counts stand.
+  - Why: ollama throughput was bimodal. The early rows ran at about 72 tok/s; most later rows at about 26 tok/s, while my test suite ran on the same machine.
+  - So none of this run's latencies count as a measurement: not ollama's, and to stay consistent, not groq's either. That covers the `latency_s` field in `evals/output_lengths.jsonl` and the latency line the script prints.
+  - Token counts don't depend on speed, so the caps above are unaffected.
+- **Deadline check** (rate from the D4a.1 reproduction, not from this run): at about 63 tok/s, 1442 tokens take about 23 s. That is inside the 45 s deadline with room for a failover. A clean latency measurement on an idle machine is still to do.
+- **Side effect:** the context guard reserves the cap, so ollama (4096 window) now takes prompts up to about 2650 estimated tokens instead of about 3580 with the old 512 reserve. Longer prompts go to groq. A client that sends its own smaller `max_tokens` still gets the larger prompt budget. **Accepted by the user.**
 - **Alternatives:**
   - one global reserve: rejected, one number can't fit a 4B non-reasoning model and a reasoning model;
   - p99 or max: would let r43-type answers blow the deadline;
@@ -530,7 +532,7 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - If the client set no limit and the reply stops exactly at the gateway's cap (`length`, completion tokens = cap), the reply is returned with `x-gateway-output-capped: default_max_output_tokens` and logged as `output_capped: true`. Every request logs `output_cap`.
   - It is **not** failed over: the next provider would get its own cap, and a 5%-tail answer is better delivered (marked) than retried.
   - `length` with fewer completion tokens than the cap is still a window cut (`truncated`, D3.5).
-- **Alternatives:** fail over a capped fast reply to premium. This is an open question for the user: it would help r43-type maths, at premium cost and latency.
+- **Alternatives:** fail over a capped fast reply to premium. **Rejected (user):** fast only gets explicit `model: "fast"` requests now (`auto` is `always_premium`, D3b.9), so escalating would override the client's choice. The capped reply is returned with `x-gateway-output-capped`.
 - **Evidence:**
   - `test_output_caps.py`: provider default sent, client wins, each provider its own cap, capped header, guard uses the cap.
   - `test_params.py`: cap sent under each provider's parameter name.
