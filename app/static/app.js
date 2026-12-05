@@ -586,6 +586,509 @@ function showListError(err) {
   listEl.append(el("li", "list-empty", err.message));
 }
 
+// ---------------------------------------------------------------- overview (Phase 6)
+
+const ov = { data: null, period: "week", editing: false, receiving: null, busy: false, error: null };
+const overviewEl = $("overview");
+const SVG_NS = "http://www.w3.org/2000/svg";
+const TEAMS = ["Billing", "Shipping", "Returns", "General"];
+
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+function money(v) {
+  if (!v) return "$0";
+  if (v < 0.01) return "less than $0.01";
+  if (v >= 100) return `$${Math.round(v).toLocaleString()}`;
+  return `$${v.toFixed(2)}`;
+}
+
+function cents(v) {
+  return `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function duration(minutes) {
+  if (minutes === null || minutes === undefined) return "–";
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const step = 10 ** Math.floor(Math.log10(v));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * step >= v) return m * step;
+  return 10 * step;
+}
+
+// A column with a 4px rounded top and a square base.
+function columnPath(x, y, w, h) {
+  if (h <= 0) return "";
+  const r = Math.min(4, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+// ---- tooltip shared by the charts
+const tip = el("div", "chart-tip");
+tip.hidden = true;
+document.body.append(tip);
+function showTip(evt, lines) {
+  tip.textContent = "";
+  lines.forEach((t, i) => tip.append(el("div", i ? "chart-tip-row" : "chart-tip-title", t)));
+  tip.hidden = false;
+  const pad = 14;
+  const r = tip.getBoundingClientRect();
+  let x = evt.clientX + pad;
+  if (x + r.width > window.innerWidth - 8) x = evt.clientX - r.width - pad;
+  tip.style.left = `${x}px`;
+  tip.style.top = `${Math.max(8, evt.clientY - r.height - pad)}px`;
+}
+function hideTip() { tip.hidden = true; }
+
+/**
+ * Daily column chart. opts: bar (key), line (key or null), height, format(v) for the axis,
+ * tip(day) -> lines, label (screen-reader summary).
+ */
+function dayChart(days, opts) {
+  const W = opts.width || 640, H = opts.height, L = 40, R = 8, T = 10, B = 26;
+  const plotW = W - L - R, plotH = H - T - B;
+  const vals = days.flatMap((d) => [d[opts.bar], opts.line ? d[opts.line] : 0]);
+  const max = niceMax(Math.max(...vals));
+  const y = (v) => T + plotH - (v / max) * plotH;
+  const band = plotW / days.length;
+  const colW = Math.min(24, band * 0.56);
+  const s = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": opts.label });
+
+  for (const t of [0, max / 2, max]) {
+    s.append(svgEl("line", { x1: L, x2: W - R, y1: y(t), y2: y(t), class: "chart-grid" }));
+    const lab = svgEl("text", { x: L - 8, y: y(t) + 4, class: "chart-axis", "text-anchor": "end" });
+    lab.textContent = opts.format(t);
+    s.append(lab);
+  }
+  days.forEach((d, i) => {
+    const cx = L + band * i + band / 2;
+    const v = d[opts.bar];
+    const path = columnPath(cx - colW / 2, y(v), colW, (v / max) * plotH);
+    if (path) s.append(svgEl("path", { d: path, class: `chart-col${d.sample ? " is-sample" : ""}` }));
+    const every = band < 40 ? 3 : 2;
+    if ((days.length - 1 - i) % every === 0) {
+      const lab = svgEl("text", { x: cx, y: H - 8, class: "chart-axis", "text-anchor": "middle" });
+      lab.textContent = i === days.length - 1 ? "Today" : d.label;
+      s.append(lab);
+    }
+  });
+  if (opts.line) {
+    const pts = days.map((d, i) => [L + band * i + band / 2, y(d[opts.line])]);
+    s.append(svgEl("polyline", { points: pts.map((p) => p.join(",")).join(" "), class: "chart-line" }));
+    pts.forEach(([px, py], i) => s.append(svgEl("circle", {
+      cx: px, cy: py, r: 4, class: `chart-dot${days[i].sample ? " is-sample" : ""}` })));
+  }
+  days.forEach((d, i) => {
+    const hit = svgEl("rect", { x: L + band * i, y: T, width: band, height: plotH, class: "chart-hit" });
+    hit.addEventListener("mousemove", (e) => showTip(e, opts.tip(d)));
+    hit.addEventListener("mouseleave", hideTip);
+    s.append(hit);
+  });
+  return s;
+}
+
+// The drawing's width follows the space it gets, so text stays readable on small screens.
+function chartWidth(wide) {
+  const room = overviewEl.clientWidth - 80;
+  return Math.round(Math.max(340, Math.min(wide, room || wide)));
+}
+
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (currentView() === "overview" && ov.data && !ov.editing) renderOverview(); }, 150);
+});
+
+function dayName(d, i, n) {
+  return i === n - 1 ? `Today, ${d.label}` : `${d.weekday} ${d.label}`;
+}
+
+// ---- view switching
+
+function currentView() {
+  return location.hash === "#overview" ? "overview" : "inbox";
+}
+
+function showView() {
+  const view = currentView();
+  document.body.classList.toggle("is-overview", view === "overview");
+  for (const a of document.querySelectorAll(".view-link")) {
+    const active = a.dataset.view === view;
+    a.classList.toggle("is-active", active);
+    if (active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  overviewEl.hidden = view !== "overview";
+  $("inbox-view").hidden = view === "overview";
+  hideTip();
+  if (view === "overview") loadOverview();
+}
+
+async function loadOverview() {
+  try {
+    ov.data = await api("/api/overview");
+    ov.error = null;
+  } catch (err) {
+    ov.error = err.message;
+  }
+  renderOverview();
+}
+
+// ---- rendering
+
+function card(title, extraClass) {
+  const c = el("section", `ov-card${extraClass ? ` ${extraClass}` : ""}`);
+  if (title) c.append(el("h2", "ov-card-title", title));
+  return c;
+}
+
+function renderOverview() {
+  overviewEl.textContent = "";
+  const wrap = el("div", "ov");
+  overviewEl.append(wrap);
+  if (ov.error && !ov.data) {
+    wrap.append(el("p", "notice", ov.error));
+    return;
+  }
+  if (!ov.data) return;
+  const data = ov.data;
+  const p = data[ov.period];
+
+  // heading + period switch
+  const head = el("div", "ov-head");
+  const titles = el("div");
+  titles.append(el("h1", "ov-title", "Overview"));
+  titles.append(el("p", "ov-sub", ov.period === "week" ? `This week, ${p.since} to today` : "Today so far"));
+  const seg = el("div", "segmented");
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "Period");
+  for (const [key, label] of [["today", "Today"], ["week", "This week"]]) {
+    const b = el("button", `seg${ov.period === key ? " is-active" : ""}`, label);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(ov.period === key));
+    b.addEventListener("click", () => { ov.period = key; renderOverview(); });
+    seg.append(b);
+  }
+  head.append(titles, seg);
+  wrap.append(head);
+
+  // headline numbers
+  const tiles = el("div", "tiles");
+  const tile = (label, value, note, cls) => {
+    const t = el("div", `tile${cls ? ` ${cls}` : ""}`);
+    t.append(el("div", "tile-label", label), el("div", "tile-value", value));
+    if (note) t.append(el("div", "tile-note", note));
+    tiles.append(t);
+  };
+  tile("Received", String(p.received));
+  tile("Answered", String(p.answered));
+  tile("Average time to reply", duration(p.avg_reply_minutes));
+  tile("Waiting now", String(data.waiting));
+  tile("Urgent waiting now", String(data.urgent_waiting), null, data.urgent_waiting ? "is-urgent" : "");
+  wrap.append(tiles);
+  if (ov.period === "week" && p.includes_sample && data.sample_before) {
+    wrap.append(el("p", "ov-note", `Includes sample history before ${data.sample_before}.`));
+  }
+
+  const grid = el("div", "ov-grid");
+  wrap.append(grid);
+  grid.append(volumeCard(data), valueCard(data, p), draftsCard(p), actionsCard(p), teamsCard(p));
+  wrap.append(returnsCard(data.returns));
+}
+
+function legendItem(cls, text) {
+  const i = el("span", "legend-item");
+  i.append(el("span", `swatch ${cls}`), document.createTextNode(text));
+  return i;
+}
+
+function volumeCard(data) {
+  const c = card("Emails per day", "span-2");
+  const days = data.chart;
+  const legend = el("div", "legend");
+  legend.append(legendItem("swatch-col", "Received"), legendItem("swatch-line", "Answered"));
+  if (data.sample_before) legend.append(legendItem("swatch-sample", "Sample day"));
+  c.append(legend);
+  const recv = days.reduce((a, d) => a + d.received, 0);
+  const ans = days.reduce((a, d) => a + d.answered, 0);
+  c.append(dayChart(days, {
+    bar: "received", line: "answered", width: chartWidth(1000), height: 250, format: (v) => String(Math.round(v)),
+    label: `Emails per day over the last ${days.length} days: ${recv} received and ${ans} answered.`,
+    tip: (d) => {
+      const i = days.indexOf(d);
+      return [dayName(d, i, days.length) + (d.sample ? " (sample)" : ""),
+        `${d.received} received`, `${d.answered} answered`];
+    },
+  }));
+  if (data.sample_before) {
+    c.append(el("p", "ov-note", `Includes sample history before ${data.sample_before}. Lighter bars are sample days.`));
+  }
+  return c;
+}
+
+function valueCard(data, p) {
+  const c = card("Value", "span-2");
+  const v = p.value;
+  const figures = el("div", "value-figures");
+  const fig = (label, amount, note) => {
+    const f = el("div", "value-figure");
+    f.append(el("div", "tile-label", label), el("div", "value-amount", amount), el("div", "tile-note", note));
+    figures.append(f);
+  };
+  fig("Staff time saved", money(v.staff_saved), `${plural(v.replies_used, "reply", "replies")} used`);
+  fig("AI cost", money(v.ai_cost), "All AI work, at list prices");
+  c.append(figures);
+
+  const minis = el("div", "value-minis");
+  const days = data.chart;
+  for (const [key, title] of [["staff_saved", "Staff time saved per day"], ["ai_cost", "AI cost per day"]]) {
+    const m = el("div", "value-mini");
+    m.append(el("div", "mini-title", title));
+    m.append(dayChart(days, {
+      bar: key, line: null, width: chartWidth(460), height: 170, format: (x) => (key === "ai_cost" ? `$${x.toFixed(2)}` : `$${Math.round(x)}`),
+      label: `${title} over the last ${days.length} days.`,
+      tip: (d) => [dayName(d, days.indexOf(d), days.length) + (d.sample ? " (sample)" : ""), money(d[key])],
+    }));
+    minis.append(m);
+  }
+  c.append(minis);
+
+  const s = data.settings;
+  const assumptions = el("div", "assumptions");
+  if (!ov.editing) {
+    const text = el("p", "assumptions-text",
+      `Assumes ${s.minutes_per_reply} minutes saved for each reply used (sent unchanged or lightly edited) and ` +
+      `staff time at $${s.hourly_cost}/hour. AI cost is what the AI work would cost at the providers' public prices.`);
+    const change = el("button", "link-button", "Change");
+    change.type = "button";
+    change.addEventListener("click", () => { ov.editing = true; renderOverview(); });
+    text.append(" ", change);
+    assumptions.append(text);
+  } else {
+    assumptions.append(settingsForm(s));
+  }
+  c.append(assumptions);
+  return c;
+}
+
+function settingsForm(s) {
+  const form = el("form", "settings-form");
+  const field = (id, label, value, max, step) => {
+    const f = el("label", "field");
+    f.htmlFor = id;
+    f.append(el("span", "field-label", label));
+    const input = el("input", "field-input");
+    Object.assign(input, { id, type: "number", min: "0", max: String(max), step, value: String(value), required: true });
+    f.append(input);
+    form.append(f);
+    return input;
+  };
+  const minutes = field("set-minutes", "Minutes saved per reply used", s.minutes_per_reply, 60, "0.5");
+  const hourly = field("set-hourly", "Staff cost per hour ($)", s.hourly_cost, 500, "0.5");
+  const msg = el("p", "field-error");
+  msg.hidden = true;
+  const buttons = el("div", "actions start");
+  const save = el("button", "btn btn-primary btn-small", "Save");
+  save.type = "submit";
+  const cancel = el("button", "btn btn-ghost btn-small", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { ov.editing = false; renderOverview(); });
+  buttons.append(save, cancel);
+  form.append(buttons, msg);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    try {
+      ov.data = await api("/api/overview/settings", {
+        method: "PUT",
+        body: JSON.stringify({ minutes_per_reply: Number(minutes.value), hourly_cost: Number(hourly.value) }),
+      });
+      ov.editing = false;
+      renderOverview();
+      toast("Assumptions saved");
+    } catch (err) {
+      msg.textContent = err.message;
+      msg.hidden = false;
+      save.disabled = false;
+    }
+  });
+  return form;
+}
+
+function draftsCard(p) {
+  const c = card("AI drafts");
+  const d = p.drafts;
+  if (!d.sent_with_draft) {
+    c.append(el("p", "ov-empty", ov.period === "today" ? "No replies sent from a draft yet today." : "No replies sent from a draft yet."));
+  } else {
+    const levels = [["unchanged", "Sent unchanged"], ["light", "Lightly edited"], ["heavy", "Heavily edited"]];
+    const bar = el("div", "stack");
+    bar.setAttribute("role", "img");
+    bar.setAttribute("aria-label", levels.map(([k, l]) => `${l} ${d.percent[k]}%`).join(", "));
+    for (const [k, label] of levels) {
+      if (!d.counts[k]) continue;
+      const seg = el("div", `stack-seg seg-${k}`);
+      seg.style.flexGrow = String(d.counts[k]);
+      seg.addEventListener("mousemove", (e) => showTip(e, [label, `${d.percent[k]}% (${plural(d.counts[k], "reply", "replies")})`]));
+      seg.addEventListener("mouseleave", hideTip);
+      bar.append(seg);
+    }
+    c.append(bar);
+    const legend = el("ul", "stack-legend");
+    for (const [k, label] of levels) {
+      const li = el("li");
+      li.append(el("span", `swatch seg-${k}`), el("span", "stack-label", label), el("strong", null, `${d.percent[k]}%`));
+      legend.append(li);
+    }
+    c.append(legend);
+    c.append(el("p", "ov-fact", d.regenerated
+      ? `1 in ${d.regenerated_one_in} drafts regenerated before sending`
+      : "No drafts regenerated"));
+  }
+  if (d.no_draft) c.append(el("p", "ov-fact", `${plural(d.no_draft, "reply", "replies")} written without a draft`));
+  return c;
+}
+
+function actionsCard(p) {
+  const c = card("Actions approved");
+  const a = p.actions;
+  const rows = [
+    ["Refunds", a.refunds ? `${a.refunds} · ${cents(a.refund_total)}` : "0"],
+    ["Express upgrades", String(a.express)],
+    ["Replacements", String(a.replacements)],
+    ["Return labels", String(a.return_labels)],
+  ];
+  const dl = el("dl", "facts");
+  for (const [k, v] of rows) {
+    const row = el("div", "fact");
+    row.append(el("dt", null, k), el("dd", null, v));
+    dl.append(row);
+  }
+  c.append(dl);
+  return c;
+}
+
+function teamsCard(p) {
+  const c = card("Emails by team");
+  const max = Math.max(1, ...TEAMS.map((t) => p.teams[t]));
+  const list = el("ul", "bars");
+  for (const t of TEAMS) {
+    const li = el("li", "bar-row");
+    const track = el("div", "bar-track");
+    const fill = el("div", "bar-fill");
+    fill.style.width = `${(100 * p.teams[t]) / max}%`;
+    track.append(fill);
+    li.append(el("span", "bar-label", t), track, el("span", "bar-value", String(p.teams[t])));
+    list.append(li);
+  }
+  c.append(list);
+  const sorted = TEAMS.reduce((a, t) => a + p.teams[t], 0);
+  if (sorted < p.received) c.append(el("p", "ov-fact", `${plural(p.received - sorted, "email", "emails")} not sorted yet`));
+  return c;
+}
+
+// ---- returns arriving
+
+function returnsCard(items) {
+  const c = card("Returns arriving", "returns-card");
+  c.append(el("p", "ov-sub", "Items we sent a return label for. Mark them received when they arrive to refund the customer."));
+  if (!items.length) {
+    c.append(el("p", "ov-empty", "No returns on the way."));
+    return c;
+  }
+  const list = el("ul", "returns");
+  for (const r of items) list.append(returnRow(r));
+  c.append(list);
+  return c;
+}
+
+function returnRow(r) {
+  const li = el("li", `return return-${r.state}`);
+  const info = el("div", "return-info");
+  info.append(el("div", "return-item", r.item));
+  const meta = [r.customer, `order ${r.order}`, `label sent ${r.label_sent}`];
+  if (r.received) meta.push(`received ${r.received} (${r.condition})`);
+  info.append(el("div", "return-meta", meta.join(" · ")));
+  li.append(info);
+
+  const side = el("div", "return-side");
+  if (r.state === "on_the_way") {
+    if (ov.receiving === r.id) {
+      side.append(el("span", "return-ask", "Condition:"));
+      for (const [cond, label] of [["unopened", "Unopened"], ["opened", "Opened"]]) {
+        const b = el("button", "btn btn-ghost btn-small", label);
+        b.type = "button";
+        b.disabled = ov.busy;
+        b.addEventListener("click", () => markReceived(r.id, cond));
+        side.append(b);
+      }
+      const cancel = el("button", "link-button", "Cancel");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => { ov.receiving = null; renderOverview(); });
+      side.append(cancel);
+    } else {
+      side.append(el("span", "status", "On its way"));
+      const b = el("button", "btn btn-ghost btn-small", "Mark received");
+      b.type = "button";
+      b.addEventListener("click", () => { ov.receiving = r.id; renderOverview(); });
+      side.append(b);
+    }
+  } else if (r.state === "decide" && r.card) {
+    const s = el("div", "suggestion return-suggestion");
+    s.append(el("span", "suggestion-text", r.card.text));
+    const acts = el("div", "suggestion-actions");
+    const dismiss = el("button", "btn btn-ghost btn-small", "Dismiss");
+    const approve = el("button", "btn btn-primary btn-small", "Approve");
+    for (const b of [dismiss, approve]) { b.type = "button"; b.disabled = ov.busy; }
+    dismiss.addEventListener("click", () => decideReturn(r.id, "dismiss"));
+    approve.addEventListener("click", () => decideReturn(r.id, "approve"));
+    acts.append(dismiss, approve);
+    s.append(acts);
+    li.append(s);
+  } else {
+    side.append(el("span", r.state === "refunded" ? "return-done" : "return-muted", r.done || ""));
+  }
+  if (side.childNodes.length) li.insertBefore(side, li.children[1] || null);
+  return li;
+}
+
+async function returnsCall(path, body, okText) {
+  ov.busy = true;
+  renderOverview();
+  try {
+    const res = await api(path, { method: "POST", body: JSON.stringify(body) });
+    ov.data.returns = res.returns;
+    if (okText) toast(okText);
+  } catch (err) {
+    toast(err.message);
+  }
+  ov.busy = false;
+  ov.receiving = null;
+  await loadOverview();
+}
+
+function markReceived(id, condition) {
+  return returnsCall(`/api/returns/${id}/received`, { condition }, null);
+}
+
+function decideReturn(id, decision) {
+  return returnsCall(`/api/returns/${id}/decision`, { decision }, decision === "approve" ? "Refund made" : "Dismissed");
+}
+
+window.addEventListener("hashchange", showView);
+
 // ---------------------------------------------------------------- start
 
 for (const t of document.querySelectorAll(".tab")) {
@@ -610,5 +1113,6 @@ async function checkForNewEmails() {
     showListError(err);
   }
   renderEmpty();
+  showView();
   setInterval(checkForNewEmails, 5000);
 })();

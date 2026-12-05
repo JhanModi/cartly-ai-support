@@ -15,7 +15,7 @@ import logging
 import os
 import uuid
 
-from app import agent, db
+from app import agent, db, metrics, usage
 
 log = logging.getLogger("cartly.drafts")
 
@@ -50,7 +50,8 @@ def view(values: dict | None) -> dict | None:
 async def start(llm, checkpointer, email: dict, customer: dict | None, store=None) -> dict:
     thread = f"email-{email['id']}-{uuid.uuid4().hex[:12]}"
     try:
-        values = await agent.start(llm, checkpointer, email, customer, thread, store)
+        with usage.tracking("draft", email["id"]):
+            values = await agent.start(llm, checkpointer, email, customer, thread, store)
     except Exception as e:  # noqa: BLE001 - every failure looks the same to the user
         raise DraftUnavailable(f"agent failed: {type(e).__name__}: {e}") from None
     result = view(values)
@@ -58,6 +59,8 @@ async def start(llm, checkpointer, email: dict, customer: dict | None, store=Non
         raise DraftUnavailable("no draft in the final state")
     with db.connect() as conn:
         db.set_draft_thread(conn, email["id"], thread)
+        # Draft acceptance (Phase 6): this is the AI's version the person starts from; count it.
+        db.draft_shown(conn, email["id"], result["draft"], new_draft=True)
     log.info("draft ok email=%s thread=%s chars=%d sources=%s suggestions=%s", email["id"], thread,
              len(result["draft"]), result["based_on"], [a["text"] for a in result["actions"]])
     return result
@@ -77,7 +80,19 @@ async def decide(llm, checkpointer, email: dict, customer: dict | None, action_i
                  text: str | None) -> dict | None:
     if not email.get("draft_thread"):
         return None
-    values = await agent.decide(llm, checkpointer, email, customer, email["draft_thread"],
-                                {"id": action_id, "decision": decision, "draft": text or ""})
+    if decision == "approve" and text:
+        # The person's edits so far are measured now, before the AI rewrites the draft around the
+        # approved action; the larger level is kept, so the rewrite can't absorb them (C6.1).
+        level, _ = metrics.edit_level(email.get("ai_draft"), text)
+        if level in metrics.LEVELS:
+            with db.connect() as conn:
+                db.note_edit_before(conn, email["id"], metrics.larger(email.get("edit_before"), level))
+    with usage.tracking("draft", email["id"]):
+        values = await agent.decide(llm, checkpointer, email, customer, email["draft_thread"],
+                                    {"id": action_id, "decision": decision, "draft": text or ""})
     log.info("decision email=%s action=%s %s", email["id"], action_id, decision)
-    return view(values)
+    result = view(values)
+    if decision == "approve" and result and result.get("draft"):
+        with db.connect() as conn:
+            db.draft_shown(conn, email["id"], result["draft"], new_draft=False)
+    return result

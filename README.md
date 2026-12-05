@@ -412,6 +412,32 @@ Agents SDK, `openai-agents`).
 
 Plain-English explainer: [docs/explainers/phase5.md](docs/explainers/phase5.md).
 
+Phase 6, manager view: an **Overview** tab in the header (`#overview`).
+- **Draft acceptance:** each sent reply is compared word by word (`difflib`) with the latest AI
+  draft shown, and labelled unchanged, lightly edited (similarity ≥ 0.80) or heavily edited, or
+  written without a draft. Regenerations are counted. Edits made before an approval and after the
+  AI's rewrite are both measured, and the larger counts (C6.1).
+- **AI requests:** every request (drafts, triage, notes) goes through one httpx client
+  (`app/usage.py`) whose response hook stores the gateway's `x-gateway-provider` and the response's
+  token `usage` in `ai_calls`.
+- **Shadow pricing:** `app/pricing.py` holds list prices per provider (USD per 1M input/output
+  tokens, read 2026-12-05; the local model is $0). AI cost = tokens × list price (C6.3).
+- **Overview:** Today / This week (Monday to today): received, answered, average time to reply,
+  waiting and urgent waiting now; drafts; actions approved; emails by team; a 15-day chart; and
+  "Staff time saved" (replies used × minutes per reply × hourly cost) vs "AI cost". The two
+  assumptions are editable (`PUT /api/overview/settings`). Charts are inline SVG, no libraries.
+  `GET /api/overview` returns display-ready numbers only (`app/metrics.py`).
+- **Sample history:** the seed adds 14 days of synthetic daily totals (`daily_history`, fixed
+  random seed). Days before the seed day come from it, later days from real activity; sample days
+  are drawn lighter with a note (C6.4).
+- **Returns arriving:** items a return label was sent for (`app/returns.py`). "Mark received"
+  (unopened / opened) creates a refund card checked in code (`return_refund` in `app/actions.py`:
+  label sent, received, never refunded twice). The amount is read from the returns policy text,
+  the same text the AI quotes (C6.5). `POST /api/returns/{id}/received` with `{"condition"}`, then
+  `POST /api/returns/{id}/decision` with `{"decision": "approve" | "dismiss"}`.
+
+Plain-English explainer: [docs/explainers/phase6.md](docs/explainers/phase6.md).
+
 ```
 start.bat                                    :: Windows: gateway + app, opens the browser
 uv run uvicorn app.main:app --port 8001      # or just the app (gateway on 8000)
@@ -469,6 +495,8 @@ Controls:
   steps, one per chat request: `{"content": "..."}` or `{"tool_calls": [{"name", "arguments"}]}`.
   `thought_signatures: true` acts like Gemini 3 (signs tool calls, 400 on a missing signature);
   `strict_tool_calls: true` rejects tool calls that carry `extra_content`;
+  `gateway_provider: "groq"` sends that `x-gateway-provider` header (for apps tested without the
+  gateway); `usage: {"prompt_tokens", "completion_tokens"}` fixes the token counts;
 - `GET /admin/requests` (bodies of every chat request since the last reset);
 - `POST /admin/reset`, `GET /admin/stats`, `GET /admin/last_request`.
 

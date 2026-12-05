@@ -30,7 +30,54 @@ CREATE TABLE IF NOT EXISTS emails (
     team           TEXT,                     -- Billing / Shipping / Returns / General
     urgent         INTEGER,
     urgent_reason  TEXT,
-    triage_summary TEXT                      -- one line for staff
+    triage_summary TEXT,                     -- one line for staff
+    -- Draft acceptance (Phase 6)
+    ai_draft       TEXT,                     -- the AI's latest version as shown, before any edits
+    drafts_made    INTEGER NOT NULL DEFAULT 0, -- first draft + regenerations
+    edit_before    TEXT,                     -- largest edit level seen before an approval rewrite
+    edit_similarity REAL,                    -- word similarity of sent text to ai_draft (0-1)
+    edit_outcome   TEXT                      -- unchanged / light / heavy / no_draft
+);
+
+-- Every AI request Cartly made (Phase 6). Cost is computed when read (app/pricing.py).
+CREATE TABLE IF NOT EXISTS ai_calls (
+    id                INTEGER PRIMARY KEY,
+    at                TEXT NOT NULL,         -- ISO 8601, UTC
+    purpose           TEXT NOT NULL,         -- draft / triage / memory
+    email_id          INTEGER,
+    provider          TEXT,                  -- the gateway's x-gateway-provider
+    prompt_tokens     INTEGER,
+    completion_tokens INTEGER,
+    ok                INTEGER NOT NULL DEFAULT 1
+);
+
+-- Synthetic sample history (Phase 6): one aggregate row per day BEFORE the seed day.
+CREATE TABLE IF NOT EXISTS daily_history (
+    day            TEXT PRIMARY KEY,         -- YYYY-MM-DD, local time
+    received       INTEGER NOT NULL,
+    answered       INTEGER NOT NULL,
+    reply_minutes  REAL NOT NULL,            -- total minutes from arrival to reply, answered emails
+    urgent         INTEGER NOT NULL,
+    teams          TEXT NOT NULL,            -- JSON {"Billing": n, ...}
+    drafts         TEXT NOT NULL,            -- JSON {"unchanged": n, "light": n, "heavy": n, "no_draft": n, "regenerated": n}
+    actions        TEXT NOT NULL,            -- JSON {"refunds": n, "refund_cents": n, "express": n, ...}
+    tokens         TEXT NOT NULL             -- JSON {provider: [prompt, completion]}
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
+-- Returned items (Phase 6): one row per return label once the item is marked received.
+CREATE TABLE IF NOT EXISTS returns (
+    id            INTEGER PRIMARY KEY,
+    action_id     INTEGER NOT NULL UNIQUE REFERENCES actions(id),   -- the return label
+    condition     TEXT NOT NULL CHECK (condition IN ('unopened', 'opened')),
+    received_at   TEXT NOT NULL,
+    suggestion    TEXT,                      -- the refund card (JSON), checked by app/actions.py
+    status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'dismissed', 'none')),
+    done          TEXT
 );
 
 -- Demo follow-ups (Phase 4): arrive once, a few seconds after the trigger email is answered.
@@ -108,7 +155,7 @@ CREATE TABLE IF NOT EXISTS actions (
     done_at       TEXT NOT NULL              -- ISO 8601, UTC
 );
 """
-TABLES = ("followups", "actions", "policies", "payments", "order_items", "orders", "products", "customers", "emails")
+TABLES = ("returns", "ai_calls", "daily_history", "settings", "followups", "actions", "policies", "payments", "order_items", "orders", "products", "customers", "emails")
 
 PREVIEW_CHARS = 110
 
@@ -176,6 +223,8 @@ def _tags(r: sqlite3.Row) -> dict:
 
 
 TRIAGE_COLUMNS = ("triage_state", "team", "urgent", "urgent_reason", "triage_summary")
+INTERNAL_COLUMNS = ("draft_thread", "memory_pending", "ai_draft", "drafts_made", "edit_before", "edit_similarity",
+                    "edit_outcome")
 
 
 def next_to_triage(conn: sqlite3.Connection) -> dict | None:
@@ -218,7 +267,7 @@ def get_email(conn: sqlite3.Connection, email_id: int) -> dict | None:
 def email_view(email: dict) -> dict:
     """An email for the page: internal columns out, triage tags in the same shape as the list."""
     tags = _tags(email)
-    out = {k: v for k, v in email.items() if k not in TRIAGE_COLUMNS and k not in ("draft_thread", "memory_pending")}
+    out = {k: v for k, v in email.items() if k not in TRIAGE_COLUMNS and k not in INTERNAL_COLUMNS}
     return {**out, **tags}
 
 
@@ -226,9 +275,23 @@ def mark_read(conn: sqlite3.Connection, email_id: int) -> None:
     conn.execute("UPDATE emails SET is_read = 1 WHERE id = ?", (email_id,))
 
 
-def mark_sent(conn: sqlite3.Connection, email_id: int, reply: str) -> None:
+def mark_sent(conn: sqlite3.Connection, email_id: int, reply: str, similarity: float | None = None,
+              outcome: str | None = None) -> None:
     conn.execute("UPDATE emails SET status = 'done', is_read = 1, reply_body = ?, replied_at = ?, "
-                 "draft_thread = NULL, memory_pending = 1 WHERE id = ?", (reply, now_iso(), email_id))
+                 "draft_thread = NULL, memory_pending = 1, edit_similarity = ?, edit_outcome = ? WHERE id = ?",
+                 (reply, now_iso(), similarity, outcome, email_id))
+
+
+def draft_shown(conn: sqlite3.Connection, email_id: int, text: str, new_draft: bool) -> None:
+    """The AI put a version on screen. new_draft: a first draft or a Regenerate (counted)."""
+    # A new draft (first or Regenerate) discards the person's earlier edits, so their level resets.
+    conn.execute("UPDATE emails SET ai_draft = ?, drafts_made = drafts_made + ?, "
+                 "edit_before = CASE WHEN ? THEN NULL ELSE edit_before END WHERE id = ?",
+                 (text, int(new_draft), int(new_draft), email_id))
+
+
+def note_edit_before(conn: sqlite3.Connection, email_id: int, level: str) -> None:
+    conn.execute("UPDATE emails SET edit_before = ? WHERE id = ?", (level, email_id))
 
 
 def memory_done(conn: sqlite3.Connection, email_id: int) -> None:

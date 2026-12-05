@@ -25,6 +25,8 @@ from app import db
 from app.store import money, nice_date, paid_twins
 
 KINDS = ("refund", "express", "address", "replacement", "return_label", "cancel")
+# Not an AI suggestion: created by code when a returned item is marked received (Phase 6).
+INTERNAL_KINDS = ("return_refund",)
 WRONG_OR_DAMAGED_DAYS = 7     # damaged_items policy
 RETURN_DAYS = 30              # returns policy
 EXPRESS_BUSINESS_DAYS = 3     # shipping policy: Express 2-3 business days from dispatch
@@ -44,6 +46,8 @@ class Suggestion:
     status: str = "pending"             # pending | approved | dismissed | unavailable
     done: str | None = None             # confirmation after approval, e.g. "Refunded $38.99"
     fact: str | None = None             # what the reply should now say was done
+    return_id: int | None = None        # return refunds (Phase 6): the received return
+    amount_cents: int | None = None     # return refunds: the amount, from the records and policy
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -218,14 +222,76 @@ def _check_cancel(ctx: _Ctx, args: dict) -> Suggestion | None:
                       card=f"Cancel order {o['number']}{refund}.")
 
 
+# --------------------------------------------------------------------------- return refunds (Phase 6)
+
+def refund_rule(conn: sqlite3.Connection, condition: str) -> tuple[float, int] | None:
+    """(restocking %, return shipping cents) for a returned item, read from the returns policy text.
+
+    The policy the AI quotes to customers is the single source of truth: the bullet for the item's
+    condition ("- Unopened ..." / "- Opened ...") must promise a refund, and any deduction it names
+    ("15% restocking fee", "$5.95 return shipping") is applied. A bullet that's missing or doesn't
+    mention a refund means no refund suggestion (C6.5)."""
+    r = conn.execute("SELECT body FROM policies WHERE topic = 'returns'").fetchone()
+    if r is None:
+        return None
+    start = "- unopened" if condition == "unopened" else "- opened"
+    line = next((ln.strip() for ln in r["body"].splitlines() if ln.strip().lower().startswith(start)), None)
+    if line is None or "refund" not in line.lower():
+        return None
+    pct = re.search(r"(\d+(?:\.\d+)?)\s*%\s*restocking fee", line, re.IGNORECASE)
+    fee = re.search(r"\$(\d+(?:\.\d{2})?)\s*return shipping", line, re.IGNORECASE)
+    return (float(pct.group(1)) if pct else 0.0), (round(float(fee.group(1)) * 100) if fee else 0)
+
+
+def _check_return_refund(ctx: _Ctx, args: dict) -> Suggestion | None:
+    try:
+        rid = int(args.get("return_id"))
+    except (TypeError, ValueError):
+        return None
+    ret = ctx.conn.execute(
+        "SELECT r.*, a.order_number, a.item_sku FROM returns r JOIN actions a ON a.id = r.action_id "
+        "WHERE r.id = ? AND a.kind = 'return_label' AND a.customer_id = ?", (rid, ctx.customer["id"])).fetchone()
+    if ret is None:                                         # no label sent, or not this customer's
+        return None
+    o = _order(ctx, ret["order_number"])
+    item = ctx.conn.execute("SELECT i.qty, i.unit_price_cents, p.name FROM order_items i JOIN products p "
+                            "ON p.sku = i.sku WHERE i.order_number = ? AND i.sku = ?",
+                            (ret["order_number"], ret["item_sku"])).fetchone()
+    if o is None or item is None or _done_before(ctx, "return_refund", o["number"], ret["item_sku"]):
+        return None                                         # never twice for the same returned item
+    rule = refund_rule(ctx.conn, ret["condition"])
+    if rule is None:
+        return None
+    pct, fee = rule
+    price = item["qty"] * item["unit_price_cents"]
+    amount = max(0, round(price * (1 - pct / 100)) - fee)
+    paid = ctx.conn.execute("SELECT * FROM payments WHERE order_number = ? AND customer_id = ? AND status = 'paid' "
+                            "ORDER BY created_at LIMIT 1", (o["number"], ctx.customer["id"])).fetchone()
+    if paid is None or amount <= 0:
+        return None
+    parts = [f"{pct:g}% restocking fee" if pct else "", f"{money(fee)} return shipping" if fee else ""]
+    less = " and ".join(p for p in parts if p)
+    how = f"opened: item price less the {less}" if less else "unopened: full item price"
+    return Suggestion(id="r1", kind="return_refund", order_number=o["number"], item_sku=ret["item_sku"],
+                      payment_id=paid["id"], return_id=rid, amount_cents=amount,
+                      card=f"Refund {money(amount)} for the returned {item['name'].lower()} (order {o['number']}, "
+                           f"{how}) to {_first(ctx.customer['name'])}'s {paid['method']}.")
+
+
+def check_return_refund(conn: sqlite3.Connection, customer: dict, return_id: int) -> Suggestion | None:
+    """The refund card for a received return, or None. Only code calls this, never the AI."""
+    return _check_return_refund(_Ctx(conn, customer, ""), {"return_id": return_id})
+
+
 _CHECKS = {"refund": _check_refund, "express": _check_express, "address": _check_address,
-           "replacement": _check_replacement, "return_label": _check_return_label, "cancel": _check_cancel}
+           "replacement": _check_replacement, "return_label": _check_return_label, "cancel": _check_cancel,
+           "return_refund": _check_return_refund}
 
 
 def check(conn: sqlite3.Connection, customer: dict | None, email_body: str, kind: str, args: dict,
           existing: list[dict] = ()) -> Suggestion | None:
     """A checked suggestion, or None (drop it). One suggestion per kind and order per draft."""
-    if customer is None or kind not in _CHECKS:
+    if customer is None or kind not in _CHECKS or kind in INTERNAL_KINDS:
         return None
     s = _CHECKS[kind](_Ctx(conn, customer, email_body), args or {})
     if s is None:
@@ -264,7 +330,7 @@ def carry_out(conn: sqlite3.Connection, customer: dict, email_body: str, email_i
         return prior["summary"], _fact(conn, customer, s)
     ctx = _Ctx(conn, customer, email_body)
     args = {"payment_id": s.payment_id, "order_number": s.order_number, "new_address": s.new_address,
-            "item": s.item_sku}
+            "item": s.item_sku, "return_id": s.return_id}
     fresh = _CHECKS[s.kind](ctx, args)          # check again: things may have changed since
     if fresh is None:
         return None
@@ -303,6 +369,15 @@ def carry_out(conn: sqlite3.Connection, customer: dict, email_body: str, email_i
     elif s.kind == "return_label":
         item = _pick_item(ctx, o["number"], s.item_sku)
         summary = f"Return label sent for the {item['name'].lower()}"
+    elif s.kind == "return_refund":
+        # Amount re-derived from the records and policy now, never taken from the stored card.
+        p = conn.execute("SELECT * FROM payments WHERE id = ?", (fresh.payment_id,)).fetchone()
+        cur = conn.execute("INSERT INTO payments (customer_id, order_number, amount_cents, status, method, created_at, "
+                           "refunded_at) VALUES (?, ?, ?, 'refunded', ?, ?, ?)",
+                           (customer["id"], o["number"], fresh.amount_cents, p["method"], now, now))
+        s.payment_id = cur.lastrowid
+        name = conn.execute("SELECT name FROM products WHERE sku = ?", (fresh.item_sku,)).fetchone()["name"]
+        summary = f"Refunded {money(fresh.amount_cents)} for the returned {name.lower()} to {p['method']}"
     elif s.kind == "cancel":
         paid = conn.execute("SELECT * FROM payments WHERE order_number = ? AND status = 'paid'",
                             (o["number"],)).fetchall()
@@ -348,9 +423,22 @@ def _fact(conn: sqlite3.Connection, customer: dict, s: Suggestion) -> str:
         return text
     if s.kind == "return_label":
         name = conn.execute("SELECT name FROM products WHERE sku = ?", (s.item_sku,)).fetchone()["name"]
+        # The refund terms come from the returns policy text, so the reply and the refund agree (C6.5).
+        terms = []
+        for condition, label in (("unopened", "Unopened items"), ("opened", "Opened items in resalable condition")):
+            rule = refund_rule(conn, condition)
+            if rule is None:
+                continue
+            pct, fee = rule
+            less = " and ".join(x for x in (f"a {pct:g}% restocking fee" if pct else "",
+                                            f"{money(fee)} return shipping" if fee else "") if x)
+            terms.append(f"{label} are refunded the item price" + (f" minus {less}" if less else " in full"))
         return (f"We have emailed you a prepaid return label for the {name.lower()} (order {o['number']}). "
                 f"Once the return arrives and is reviewed, the refund goes back to the original payment "
-                f"method within 5-10 business days, minus the $5.95 return shipping in our returns policy.")
+                f"method within 5-10 business days. " + ("; ".join(terms) + "." if terms else "")).strip()
+    if s.kind == "return_refund":
+        p = conn.execute("SELECT * FROM payments WHERE id = ?", (s.payment_id,)).fetchone()
+        return f"We have refunded {money(p['amount_cents'])} for your return to your {p['method']}."
     if s.kind == "cancel":
         total = conn.execute("SELECT COALESCE(SUM(amount_cents), 0) FROM payments WHERE order_number = ? "
                              "AND status = 'refunded'", (o["number"],)).fetchone()[0]

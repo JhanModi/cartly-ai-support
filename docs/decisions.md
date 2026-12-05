@@ -1115,3 +1115,99 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - Past conversations about the same order number, or with the same subject once "Re:" is removed, are the same issue, not a repeat.
   - It's computed when the email is opened.
 - **Evidence:** tests: Aisha's wrong-item email shows "Repeat issue: damaged item, <month 50 days ago>"; Hannah's follow-up, Daniel, Kenji and Tom (no account) show none.
+
+## Cartly Support, phase 6: manager view
+
+### C6.1 Draft acceptance: word similarity, three levels, the larger edit wins (user-revised)
+- **Context:** for each sent reply, record the AI's draft as shown, the text sent, and whether it was sent unchanged, lightly edited or heavily edited. The user added two rules: count regenerations, and when a draft is rewritten after an approval, keep the larger of the edits made before and after the approval, so a person's edits are never absorbed into the "AI version".
+- **Decision:**
+  - The comparison point is the latest AI version shown: the first draft, a Regenerate, or the rewrite after an approval. It's stored as `emails.ai_draft` when shown.
+  - Similarity is the standard library's `difflib.SequenceMatcher` ratio over the two texts' words (whitespace normalised), from 0 to 1. No new dependency.
+  - **Unchanged:** identical words. **Lightly edited:** similarity ≥ 0.80. **Heavily edited:** below 0.80. **Written without a draft:** no AI draft was shown; counted separately, never as AI value.
+  - On Approve, the person's text is measured against the draft before the AI rewrites it, and stored as `emails.edit_before` (the larger, if approved more than once). On Send, the level is the larger of that and the sent text against the rewrite.
+  - `emails.drafts_made` counts every new draft for the email (first draft + Regenerates). A sent reply with more than one is "regenerated"; the Overview shows "1 in N drafts regenerated before sending".
+  - Similarity and level are saved on the email (`edit_similarity`, `edit_outcome`) when sent.
+- **Alternatives:** character-level ratio (a typo and a rewrite score closer together); a threshold of 0.85 (first guess: one removed sentence in a short draft dropped to heavy); edit distance (needs a dependency or more code for the same result).
+- **Evidence:** two real drafts from the live app (premium, Hannah's 84 words and Sofia's 45 words) with typical edits:
+
+  | Edit | Hannah | Sofia |
+  |---|---|---|
+  | typo fixed | 0.964 | 0.967 |
+  | greeting tweaked | 0.960 | 0.968 |
+  | one sentence added | 0.955 | 0.928 |
+  | one sentence removed | 0.887 | 0.816 |
+  | first sentence reworded | 0.756 | 0.773 |
+  | paragraph rewritten | 0.231 | 0.270 |
+  | full rewrite | 0.070 | 0.068 |
+
+  At 0.80, small fixes and adding or removing one sentence are light; rewording a sentence or more is heavy. That's the stricter side for the value number, which counts only unchanged and light replies. Tests cover each level, whitespace-only edits, Regenerate moving the comparison point, sending the older draft after a Regenerate (heavy), and the before/after-approval rule both ways.
+
+### C6.2 Recording every AI request
+- **Context:** for each AI request (drafts, triage, memory notes): tokens in and out, and the provider, from the gateway response.
+- **Decision:**
+  - One httpx client factory (`app/usage.py`) with a response hook, given to LangChain's `ChatOpenAI` (drafts, notes) and the Agents SDK's `AsyncOpenAI` (triage).
+  - The hook reads `x-gateway-provider` and the response's `usage`, and writes a row to `ai_calls`: time, purpose, email, provider, prompt tokens, completion tokens, ok.
+  - The purpose comes from a context variable set where each kind of work starts. Nothing is threaded through LangChain or the SDK.
+  - Failed requests are recorded with no tokens. A recording error is logged and never breaks the request.
+  - Cost is computed when read, so a price change applies to the whole history.
+- **Alternatives:** reading `usage` from LangChain's `response_metadata` and the SDK's `RunResult` separately (two code paths, and neither gives the gateway header); a gateway-side ledger (the gateway is shared; this is Cartly's own accounting).
+- **Evidence:** tests with the fake provider playing the gateway header and fixed usage: a draft adds exactly requests × list price; the notes step after Send adds its requests; triage requests count; `ollama`, an unknown provider and failed requests add $0.
+
+### C6.3 Shadow prices
+- **Context:** we use free plans, but a manager should see what the AI work would cost at list price. USD per 1M input/output tokens per provider model, from the public pricing pages.
+- **Decision:** `app/pricing.py`, read on 2026-12-05:
+
+  | Gateway provider (model) | Input | Output | Source |
+  |---|---|---|---|
+  | groq (openai/gpt-oss-120b) | $0.33 | $0.71 | console.groq.com/docs/model/openai/gpt-oss-120b |
+  | groq-20b (openai/gpt-oss-20b) | $0.17 | $0.36 | console.groq.com/docs/model/openai/gpt-oss-20b |
+  | gemini (gemini-3.6-flash) | $0.75 | $3.75 | ai.google.dev/gemini-api/docs/pricing (paid tier, "through December 31, 2026"; $1.50 / $7.50 from Jan 1, 2027) |
+  | ollama (local) | $0 | $0 | runs on this computer |
+
+  - AI cost = input tokens × input price + output tokens × output price. Thinking tokens are billed as output by both providers and are already inside `completion_tokens`.
+  - Cached-input discounts are ignored: a slightly high, conservative estimate.
+  - An unknown provider costs $0 and is logged once.
+  - The Gemini price doubles on Jan 1, 2027; the table must be updated then.
+- **Alternatives:** real invoices (free plans have none); one blended price (hides that the fallbacks cost more).
+
+### C6.4 Sample history and the double-counting rule (user-revised)
+- **Context:** about two weeks of synthetic past activity so the charts aren't empty; today's real activity adds to it. The user asked that sample days be marked visibly but quietly.
+- **Decision:**
+  - `daily_history`: one aggregate row per day for the 14 days before the seed day. Columns: received, answered, total reply minutes, urgent, team counts, draft outcomes and regenerations, approved actions, tokens per provider. No emails, customers or replies.
+  - Generated by a fixed random seed: 12–20 emails on weekdays, 6–10 at weekends; drafts about 55% unchanged / 30% light / 10% heavy / 5% without a draft, about 18% regenerated; tokens per email from what this project measured (triage ~3 requests, a draft ~3, notes 1), mostly groq.
+  - **Rule:** the seed writes `settings.history_until` = the seed day (local). Days before it come from `daily_history`; that day and later come from the live tables. Seeded emails from earlier days are treated as already counted in the history.
+  - On screen: sample days have lighter bars and hollow dots, a "Sample day" legend item, and the note "Includes sample history before Dec 5", also under the week's numbers when the week includes sample days. Tooltips say "(sample)".
+- **Alternatives:** generating fake emails and replies (the inbox and customer cards would show invented conversations); no history (empty charts on a fresh demo).
+- **Evidence:** tests: the 15-day chart's days before the seed day are all sample, the seed day is live; week totals equal the sum of the week's chart days; the sample history is identical after a reset.
+
+### C6.5 Return refunds follow the policy text (user-revised)
+- **Context:** "Mark received" on a returned item creates a refund suggestion through the same code checks and Approve/Dismiss card as Phase 3. The user's rule: the policy text the AI quotes to customers is the single source of truth for the amount. The old text said unopened items get a full refund but also charged $5.95 return shipping on "other returns", which contradicted itself for unopened items.
+- **Decision:**
+  - The returns policy now reads: unopened within 30 days, full refund of the item price with no deductions; opened in resalable condition within 30 days, item price minus a 15% restocking fee and $5.95 return shipping; free return shipping for wrong or damaged items and unopened returns.
+  - `actions.refund_rule` reads the bullet for the item's condition from the stored policy text: it must promise a refund; a "N% restocking fee" and "$X return shipping" in it are applied. No bullet, no refund suggestion.
+  - The return-label fact the AI's reply is rewritten with also builds its refund terms from the same function, so replies and refunds agree.
+  - Checks (`return_refund`, code-only, never an AI tool): a `return_label` action for this customer's order and item; marked received; no earlier `return_refund` for that order and item; the first paid payment gives the method; amount = price × qty × (1 − fee%) − shipping, never below $0, re-derived when approved.
+  - Approve goes through `actions.carry_out` (idempotent key `return-<id>`) and adds a refunded payment on the order. Dismiss leaves the item received with no refund.
+  - The list shows return-label returns only; replacement returns aren't listed, as the customer already has a new item. Finished rows stay for 14 days.
+- **Alternatives:** a hard-coded deduction table in code (drifts from what customers are told); refunding the AI-suggested amount (the AI never decides amounts).
+- **Evidence:** tests: opened desk organizer ($34.00) → $22.95; unopened throw → $54.00 full price; one Mark received and one refund per item (second attempts 409); Dismiss → no refund; unknown return, bad condition or decision refused; a return label approved in the inbox appears on the list and refunds the full price when unopened.
+
+### C6.6 What the Overview counts
+- **Context:** Today / this week numbers, drafts, actions, teams, value.
+- **Decision:**
+  - Days use the computer's local time. "This week" is Monday to today.
+  - Received: emails by arrival day. Answered: replies by send day. Average time to reply: arrival to send, for replies sent in the period.
+  - Waiting now and urgent waiting now: current counts, not per period.
+  - Teams and urgent come from triage; emails not sorted yet are shown as a count.
+  - Actions approved: refunds (duplicate-charge refunds and return refunds, count and total), Express upgrades, replacements, return labels.
+  - "Reply used" = sent unchanged or lightly edited. Staff time saved = replies used × minutes saved per reply × hourly cost ÷ 60. Defaults 6 minutes and $25/hour, editable (0–60 minutes, $0–500/hour), saved in `settings`.
+  - AI cost covers every AI request, including drafts never sent and triage.
+  - `GET /api/overview` returns display-ready numbers only: no tokens, providers or model names.
+- **Alternatives:** counting every sent draft as saved time (overstates value); a rolling 7-day week (harder to say in plain words).
+- **Evidence:** tests: waiting matches the inbox; settings change staff time saved and are validated; the response has no technical words.
+
+### C6.7 Charts without libraries
+- **Context:** inline SVG, no libraries, light and dark mode.
+- **Decision:** hand-drawn SVG in `app.js`, coloured with CSS variables. Emails per day: received as columns, answered as a line, so the two series differ by mark as well as colour. Value: two single-series charts, one per measure, because staff time (tens of dollars a day) and AI cost (cents) don't share a scale. Drafts: one stacked bar in one hue, dark to light for unchanged → heavy. Teams: one colour; the name labels each bar. Hover tooltips on every day; each chart has a screen-reader summary.
+- **Alternatives:** one chart with two y-axes for value (misleading); team colours on the bars (they failed the colourblind-separation check and add nothing next to a label).
+- **Evidence:** the received/answered pair passes the palette validator's separation checks in light and dark mode; checked in the browser in both modes.

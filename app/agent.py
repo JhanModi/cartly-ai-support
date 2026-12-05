@@ -44,7 +44,7 @@ from langgraph.graph.message import add_messages  # noqa: E402
 from langgraph.types import Command, interrupt  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from app import actions, db, memory  # noqa: E402
+from app import actions, db, memory, usage  # noqa: E402
 from app.store import POLICY_TOPICS, CustomerScope, Lookup  # noqa: E402
 
 FIRST_RUN_STEPS = 15   # graph steps for the first draft: recall, about six rounds of lookups, finish + review
@@ -206,6 +206,7 @@ def build_llm(gateway_url: str, model: str, timeout_s: float) -> ChatOpenAI:
         timeout=timeout_s,
         max_retries=0,               # the gateway already fails over between providers
         use_responses_api=False,     # plain chat completions, which is what the gateway speaks
+        http_async_client=usage.http_client(timeout_s),   # every request is recorded (Phase 6)
     )
 
 

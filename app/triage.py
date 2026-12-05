@@ -29,6 +29,7 @@ from agents import (Agent, ModelSettings, OpenAIChatCompletionsModel, RunConfig,
                     handoff, set_tracing_disabled)
 from openai import AsyncOpenAI
 
+from app import usage
 from app.store import CustomerScope
 
 set_tracing_disabled(True)   # no trace export to OpenAI, ever (also off per run below)
@@ -86,7 +87,8 @@ class TriageFailed(Exception):
 
 
 def build_model(gateway_url: str, model: str, timeout_s: float) -> OpenAIChatCompletionsModel:
-    client = AsyncOpenAI(base_url=gateway_url, api_key="cartly-local", max_retries=0, timeout=timeout_s)
+    client = AsyncOpenAI(base_url=gateway_url, api_key="cartly-local", max_retries=0, timeout=timeout_s,
+                         http_client=usage.http_client(timeout_s))   # every request is recorded (Phase 6)
     return OpenAIChatCompletionsModel(model=model, openai_client=client)
 
 

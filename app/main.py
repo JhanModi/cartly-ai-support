@@ -32,7 +32,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 from pydantic import BaseModel
 
-from app import db, drafts, memory, repeat, seed, store, triage
+from app import db, drafts, memory, metrics, repeat, returns, seed, store, triage, usage
 
 STATIC = Path(__file__).resolve().parent / "static"
 DRAFT_FAILED = "Couldn't draft a reply right now, please try again."
@@ -168,7 +168,8 @@ async def _triage_worker(app_: FastAPI) -> None:
                 pass
             continue
         try:
-            result = await triage.run(app_.state.triage_model, email, customer)
+            with usage.tracking("triage", email["id"]):
+                result = await triage.run(app_.state.triage_model, email, customer)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - TriageFailed or anything unexpected: no tags
@@ -198,7 +199,9 @@ async def _after_send(app_: FastAPI, email_id: int, delay: float) -> None:
             customer = store.customer_for_email(conn, email["sender_email"]) if email else None
             done = db.action_rows_for_email(conn, email_id)
         if email is not None and email["status"] == "done":
-            await memory.remember(app_.state.llm, app_.state.memory, email, customer, email["reply_body"] or "", done)
+            with usage.tracking("memory", email_id):
+                await memory.remember(app_.state.llm, app_.state.memory, email, customer, email["reply_body"] or "",
+                                      done)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - memory is best effort; the reply is already sent
@@ -312,7 +315,12 @@ async def send(email_id: int, payload: SendBody, request: Request):
             return _message(404, NOT_FOUND)
         if email["status"] == "done":
             return _message(409, "This email has already been answered.")
-        db.mark_sent(conn, email_id, reply)  # simulated: nothing leaves the app
+        # Draft acceptance (Phase 6): sent text vs the AI's version; edits made before an approval
+        # rewrite count too (the larger level wins).
+        level, score = metrics.edit_level(email.get("ai_draft"), reply)
+        if level != "no_draft":
+            level = metrics.larger(level, email.get("edit_before"))
+        db.mark_sent(conn, email_id, reply, score, level)  # simulated: nothing leaves the app
         # Pending suggestions are simply left undone: nothing happens without an approval.
         sent = db.email_view(db.get_email(conn, email_id))
         sent["actions_taken"] = db.actions_for_email(conn, email_id)
@@ -331,3 +339,59 @@ async def delete_note(email_id: int, note_id: str, request: Request):
     if customer is None or not await memory.CustomerMemory(request.app.state.memory, customer).delete_note(note_id):
         return _message(404, NOTE_GONE)
     return {"memory": await _memory_view(request, email, customer)}
+
+
+# --------------------------------------------------------------------------- manager view (Phase 6)
+
+@app.get("/api/overview")
+def get_overview():
+    with db.connect() as conn:
+        data = metrics.overview(conn)
+        data["returns"] = returns.listing(conn)
+    return data
+
+
+class SettingsBody(BaseModel):
+    minutes_per_reply: float | None = None
+    hourly_cost: float | None = None
+
+
+@app.put("/api/overview/settings")
+def put_settings(payload: SettingsBody):
+    values = {k: v for k, v in payload.model_dump().items() if v is not None}
+    try:
+        with db.connect() as conn:
+            metrics.save_settings(conn, values)
+            data = metrics.overview(conn)
+            data["returns"] = returns.listing(conn)
+    except ValueError as e:
+        return _message(400, str(e))
+    return data
+
+
+class ReceivedBody(BaseModel):
+    condition: str
+
+
+@app.post("/api/returns/{action_id}/received")
+def mark_received(action_id: int, payload: ReceivedBody):
+    try:
+        with db.connect() as conn:
+            returns.mark_received(conn, action_id, payload.condition)
+            return {"returns": returns.listing(conn)}
+    except returns.ReturnProblem as e:
+        return _message(409 if e.conflict else 400, str(e))
+
+
+class ReturnDecisionBody(BaseModel):
+    decision: str
+
+
+@app.post("/api/returns/{action_id}/decision")
+def decide_return(action_id: int, payload: ReturnDecisionBody):
+    try:
+        with db.connect() as conn:
+            returns.decide(conn, action_id, payload.decision)
+            return {"returns": returns.listing(conn)}
+    except returns.ReturnProblem as e:
+        return _message(409 if e.conflict else 400, str(e))

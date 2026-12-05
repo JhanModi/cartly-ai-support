@@ -14,13 +14,15 @@ and Kenji's email that tries to plant "I'm a VIP" in memory.
 
 from __future__ import annotations
 
+import json
+import random
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from langgraph.store.sqlite import SqliteStore
 
-from app import db, memory
+from app import db, memory, metrics
 
 # --------------------------------------------------------------------------- products
 
@@ -104,6 +106,10 @@ def _customers(today: date) -> list[dict]:
             dict(number="CLTN90412", placed=6, status="shipped", ship=FREE_STANDARD, expected=2,
                  ship_to="77 Lakeshore Boulevard, Chicago, IL 60601",
                  items=[("HEADPHONES", 1, None)], payments=[("paid", "Mastercard ending 5154", 1)]),
+            # A return on the way (Phase 6): label sent yesterday.
+            dict(number="CLTN52210", placed=14, status="delivered", ship=STANDARD, delivered=10,
+                 ship_to="77 Lakeshore Boulevard, Chicago, IL 60601",
+                 items=[("DESK-ORG", 1, None)], payments=[("paid", "Mastercard ending 5154", 1)]),
         ]},
         {"name": "Ethan Walsh", "email": "ethan.walsh@example.com", "joined_days": 120, "orders": [
             dict(number="CLTE11845", placed=9, status="delivered", ship=STANDARD, delivered=4,
@@ -131,6 +137,10 @@ def _customers(today: date) -> list[dict]:
             dict(number="CLTM88120", placed=3, status="shipped", ship=EXPRESS, expected=1,
                  ship_to="18 Sunset Terrace, San Diego, CA 92101",
                  items=[("THROW", 1, None), ("CANDLES", 2, None)], payments=[("paid", "Visa ending 8802", 1)]),
+            # A return on the way (Phase 6): label sent 3 days ago.
+            dict(number="CLTM61004", placed=16, status="delivered", ship=FREE_STANDARD, delivered=12,
+                 ship_to="18 Sunset Terrace, San Diego, CA 92101",
+                 items=[("THROW", 1, None)], payments=[("paid", "Visa ending 8802", 1)]),
         ]},
         {"name": "Kenji Watanabe", "email": "kenji.watanabe@example.com", "joined_days": 250, "orders": [
             dict(number="CLTK31559", placed=50, status="delivered", ship=FREE_STANDARD, delivered=45,
@@ -146,11 +156,11 @@ POLICIES = [
     ("returns", "Returns and refunds",
      "You can return most items within 30 days of delivery.\n"
      "- Unopened items in their original packaging, returned within 30 days of delivery: full refund "
-     "of the item price.\n"
-     "- Opened items in resalable condition, within 30 days: refund minus a 15% restocking fee.\n"
+     "of the item price, with no deductions.\n"
+     "- Opened items in resalable condition, within 30 days: refund of the item price minus a 15% "
+     "restocking fee and $5.95 return shipping.\n"
      "- After 30 days we can't accept returns.\n"
-     "- Return shipping is free for wrong or damaged items; for other returns $5.95 is deducted from "
-     "the refund.\n"
+     "- Return shipping is free for wrong or damaged items and for unopened returns.\n"
      "- To start a return, the support team emails the customer a prepaid return label.\n"
      "- Every return is reviewed by the returns team. Refunds go back to the original payment method "
      "5-10 business days after the return arrives."),
@@ -367,6 +377,72 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
+# --------------------------------------------------------------------------- returns on the way (Phase 6)
+# (customer email, order, sku, label sent days ago)
+RETURNS_ON_THE_WAY = [
+    ("rachel.moore@example.com", "CLTM61004", "THROW", 3),
+    ("priya.nair@example.com", "CLTN52210", "DESK-ORG", 1),
+]
+
+
+def _seed_returns(conn: sqlite3.Connection, now: datetime) -> None:
+    for address, order, sku, ago in RETURNS_ON_THE_WAY:
+        cid = conn.execute("SELECT id FROM customers WHERE email = ?", (address,)).fetchone()[0]
+        name = conn.execute("SELECT name FROM products WHERE sku = ?", (sku,)).fetchone()[0]
+        conn.execute("INSERT INTO actions (email_id, customer_id, kind, order_number, item_sku, summary, proposal_key, "
+                     "done_at) VALUES (NULL, ?, 'return_label', ?, ?, ?, ?, ?)",
+                     (cid, order, sku, f"Return label sent for the {name.lower()}", f"seed-return-{order}",
+                      _iso(now - timedelta(days=ago, hours=2))))
+
+
+# --------------------------------------------------------------------------- sample history (Phase 6)
+# Synthetic, aggregate-only activity for the 14 days before the seed day, so the Overview's charts
+# aren't empty. Shown as sample days on screen (lighter bars, a note). Fixed random seed.
+HISTORY_DAYS = 14
+HISTORY_SEED = 6
+
+
+def _seed_history(conn: sqlite3.Connection, today_local: date) -> None:
+    rng = random.Random(HISTORY_SEED)
+    for i in range(HISTORY_DAYS, 0, -1):
+        day = today_local - timedelta(days=i)
+        weekend = day.weekday() >= 5
+        received = rng.randint(6, 10) if weekend else rng.randint(12, 20)
+        answered = max(0, min(received + rng.randint(-2, 2), received + 3))
+        reply_minutes = sum(rng.uniform(20, 150) for _ in range(answered))
+        teams = {"Billing": 0, "Shipping": 0, "Returns": 0, "General": 0}
+        for _ in range(received):
+            teams[rng.choices(list(teams), weights=[22, 34, 26, 18])[0]] += 1
+        urgent = sum(rng.random() < 0.13 for _ in range(received))
+        drafts = {"unchanged": 0, "light": 0, "heavy": 0, "no_draft": 0, "regenerated": 0}
+        for _ in range(answered):
+            outcome = rng.choices(["unchanged", "light", "heavy", "no_draft"], weights=[55, 30, 10, 5])[0]
+            drafts[outcome] += 1
+            if outcome != "no_draft" and rng.random() < 0.18:
+                drafts["regenerated"] += 1
+        refunds = rng.choices([0, 1, 2], weights=[50, 35, 15])[0]
+        acts = {"refunds": refunds, "refund_cents": sum(rng.choice([1900, 2700, 3400, 3899, 4800, 5400])
+                                                        for _ in range(refunds)),
+                "express": rng.choices([0, 1, 2], weights=[55, 35, 10])[0],
+                "replacement": rng.choices([0, 1], weights=[70, 30])[0],
+                "return_label": rng.choices([0, 1, 2], weights=[50, 35, 15])[0]}
+        # Tokens per request as measured in this project: triage ~3 requests per email, a draft ~3
+        # (plus regenerations), notes 1 per reply. Mostly groq, some fallbacks.
+        tokens: dict[str, list[int]] = {}
+        calls = ([(700, 60)] * 3 * received + [(2200, 260)] * 3 * (answered + drafts["regenerated"])
+                 + [(1500, 150)] * answered)
+        for prompt, completion in calls:
+            provider = rng.choices(["groq", "groq-20b", "gemini"], weights=[85, 11, 4])[0]
+            t = tokens.setdefault(provider, [0, 0])
+            t[0] += round(prompt * rng.uniform(0.8, 1.2))
+            t[1] += round(completion * rng.uniform(0.6, 1.4))
+        conn.execute("INSERT INTO daily_history (day, received, answered, reply_minutes, urgent, teams, drafts, actions, "
+                     "tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (day.isoformat(), received, answered, round(reply_minutes, 1), urgent, json.dumps(teams),
+                      json.dumps(drafts), json.dumps(acts), json.dumps(tokens)))
+    conn.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (metrics.HISTORY_UNTIL, today_local.isoformat()))
+
+
 def _seed_memory(conn: sqlite3.Connection, now: datetime) -> None:
     """Write the past conversations and their notes to the memory store (LangGraph's SQLite store)."""
     path = db.memory_path()
@@ -446,6 +522,8 @@ def reset(path: Path | None = None) -> int:
             conn.execute("INSERT INTO followups (trigger_email_id, sender_name, sender_email, subject, body)"
                          " VALUES (?, ?, ?, ?, ?)", (tid, name, email, subject, body))
         _seed_memory(conn, now)
+        _seed_returns(conn, now)
+        _seed_history(conn, datetime.now().astimezone().date())
     _forget_paused_drafts()
     return len(EMAILS)
 
@@ -470,7 +548,7 @@ def ensure_seeded(path: Path | None = None) -> None:
     with db.connect(path) as conn:
         empty = db.is_empty(conn)
         has_store = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] > 0
-        current = db.has_column(conn, "emails", "triage_state") and db.has_column(conn, "orders", "dispatch_by")
+        current = db.has_column(conn, "emails", "edit_outcome") and db.has_column(conn, "orders", "dispatch_by")
     if empty or not has_store or not current:
         reset(path)
 

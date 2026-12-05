@@ -32,6 +32,9 @@ Admin endpoints (runtime):
                                   Google's placeholder) fails with 400
       strict_tool_calls  bool     act like a strict provider: 400 if a message or tool call
                                   carries extra_content
+      gateway_provider   str | null  act like the gateway: send this as the x-gateway-provider
+                                  header on successful replies (for apps that talk to it directly)
+      usage              dict | null  fixed prompt_tokens / completion_tokens in every reply
   POST /admin/reset          restore the startup (env) configuration, zero the stats
   GET  /admin/stats          {"request_count": N}
   GET  /admin/last_request   body + headers of the last chat request received
@@ -76,6 +79,8 @@ class AdminConfig(BaseModel):
     script: list[dict[str, Any]] | None = None
     thought_signatures: bool = False
     strict_tool_calls: bool = False
+    gateway_provider: str | None = None
+    usage: dict[str, int] | None = None
 
 
 class State:
@@ -279,13 +284,17 @@ async def chat_completions(request: Request):
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
     }
+    if cfg.usage is not None:
+        usage["prompt_tokens"] = int(cfg.usage.get("prompt_tokens", prompt_tokens))
+        usage["completion_tokens"] = int(cfg.usage.get("completion_tokens", completion_tokens))
+        usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
     if cfg.reasoning is not None:
         message["reasoning"] = cfg.reasoning
         message["reasoning_content"] = cfg.reasoning
         usage["completion_tokens_details"] = {"reasoning_tokens": estimate_tokens(cfg.reasoning)}
 
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:24]
-    return {
+    payload = {
         "id": f"chatcmpl-fake-{digest}",
         "object": "chat.completion",
         "created": FAKE_CREATED,
@@ -293,3 +302,6 @@ async def chat_completions(request: Request):
         "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
         "usage": usage,
     }
+    if cfg.gateway_provider is not None:
+        return JSONResponse(payload, headers={"x-gateway-provider": cfg.gateway_provider})
+    return payload

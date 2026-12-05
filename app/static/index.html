@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Cartly Support</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='18' font-weight='700' fill='white' text-anchor='middle'%3EC%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
 </head>
 <body>
   <header class="topbar">
@@ -14,10 +14,14 @@
       <span class="brand-mark" aria-hidden="true">C</span>
       <span class="brand-name">Cartly Support</span>
     </div>
+    <nav class="views" aria-label="Views">
+      <a class="view-link is-active" href="#inbox" data-view="inbox" aria-current="page">Inbox</a>
+      <a class="view-link" href="#overview" data-view="overview">Overview</a>
+    </nav>
     <p class="summary" id="summary" aria-live="polite"></p>
   </header>
 
-  <main class="layout">
+  <main class="layout" id="inbox-view">
     <aside class="inbox" aria-label="Inbox">
       <div class="tabs" role="tablist">
         <button class="tab is-active" role="tab" data-folder="waiting" aria-selected="true">
@@ -34,8 +38,10 @@
     <section class="reader" id="reader" aria-live="polite"></section>
   </main>
 
+  <main class="overview" id="overview" aria-label="Overview" hidden></main>
+
   <div class="toast" id="toast" role="status" hidden></div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
