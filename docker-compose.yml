@@ -1,0 +1,52 @@
+# Cartly Support and the AI gateway, together:
+#   docker compose up --build        then open http://localhost:8001
+#
+# - Keys come from .env at runtime (env_file); they are never built into the images.
+# - Ollama stays on the host (it uses your GPU); the gateway reaches it at host.docker.internal.
+# - Demo data is created on first start in the "cartly-data" volume.
+#   Reset it with: docker compose down -v
+
+services:
+  gateway:
+    build: .
+    image: cartly-ai-gateway
+    command: ["uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: .env
+        required: false      # without keys, only the local model (Ollama) is available
+    environment:
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Linux; Docker Desktop provides it already
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  cartly:
+    build: .
+    image: cartly-ai-gateway   # same image as the gateway (built once, cached), different command
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      CARTLY_GATEWAY_URL: http://gateway:8000/v1
+      CARTLY_DB: /data/cartly.db
+    volumes:
+      - cartly-data:/data
+    ports:
+      - "8001:8001"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  cartly-data:

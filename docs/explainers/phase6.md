@@ -117,9 +117,11 @@ $5,000?" Showing $0 would make the AI look better than it is, and the comparison
 would be meaningless.
 
 Cartly uses each provider's public list price per million tokens, read from their pricing pages on
-December 5, 2026. Prices change, so the date and source are recorded with the table. One price is
-already known to change: Google's Gemini price doubles on January 1, 2027. The local model is
-priced at $0, since running it costs nothing extra. Discounts some providers give for repeated
+December 5, 2026. Prices change, so every price has the date it takes effect, and each request is
+costed at the price that was valid on the day it was made. One price is already known to change:
+Google's Gemini price doubles on January 1, 2027. That new price is in the table now, so requests
+from that day on cost more, while everything before it keeps the price it had. A price change
+never rewrites the past. The local model is priced at $0, since running it costs nothing extra. Discounts some providers give for repeated
 text are ignored, so the estimate is slightly high rather than slightly low.
 
 At these prices a whole day's AI work for a small store costs a few cents, while the staff time

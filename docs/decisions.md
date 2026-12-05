@@ -1167,7 +1167,7 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - AI cost = input tokens × input price + output tokens × output price. Thinking tokens are billed as output by both providers and are already inside `completion_tokens`.
   - Cached-input discounts are ignored: a slightly high, conservative estimate.
   - An unknown provider costs $0 and is logged once.
-  - The Gemini price doubles on Jan 1, 2027; the table must be updated then.
+  - The Gemini price doubles on Jan 1, 2027; added as a dated price in C7.1.
 - **Alternatives:** real invoices (free plans have none); one blended price (hides that the fallbacks cost more).
 
 ### C6.4 Sample history and the double-counting rule (user-revised)
@@ -1211,3 +1211,64 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Decision:** hand-drawn SVG in `app.js`, coloured with CSS variables. Emails per day: received as columns, answered as a line, so the two series differ by mark as well as colour. Value: two single-series charts, one per measure, because staff time (tens of dollars a day) and AI cost (cents) don't share a scale. Drafts: one stacked bar in one hue, dark to light for unchanged → heavy. Teams: one colour; the name labels each bar. Hover tooltips on every day; each chart has a screen-reader summary.
 - **Alternatives:** one chart with two y-axes for value (misleading); team colours on the bars (they failed the colourblind-separation check and add nothing next to a label).
 - **Evidence:** the received/answered pair passes the palette validator's separation checks in light and dark mode; checked in the browser in both modes.
+
+## Cartly Support, phase 7: wrap-up
+
+### C7.1 Shadow prices have effective dates
+- **Context:** C6.3 computed cost when read, from one price per provider. Changing a price (Gemini on Jan 1, 2027) would have rewritten every past cost.
+- **Decision:**
+  - `app/pricing.py` keeps a list of `(effective from, input, output)` per provider.
+  - A request is costed at the price valid on its own day: the UTC date of `ai_calls.at`, since providers bill by UTC day. Sample-history rows use their own date.
+  - The first rows apply from 2026-01-01. Gemini gets $1.50 / $7.50 from 2027-01-01, as announced on the pricing page read 2026-12-05.
+  - A provider with no price on that day costs $0 and is logged once.
+- **Alternatives:** storing the cost on each `ai_calls` row when recorded (a corrected price could never be applied, and sample history has no rows); local-day pricing (providers bill in UTC).
+- **Evidence:** `tests/unit/test_pricing.py`:
+  - gemini costs $4.50 per 1M+1M on Dec 31, 2026 and $9.00 on Jan 1, 2027;
+  - adding a later groq price leaves a Dec 2026 request at $1.04;
+  - unchanged providers keep their price;
+  - unknown providers and days before any price cost $0.
+
+  It's a pure function, so it's tested directly in a new `tests/unit/` folder; the HTTP tests still cover today's costs end to end. The test file puts the repo root on `sys.path` itself: a `tests/unit/conftest.py` would hide the `conftest` module that `tests/blackbox` imports helpers from (it broke `test_judge_unreachable_falls_back_to_premium` in the first full run).
+
+### C7.2 Docker: one image, two services, keys at runtime
+- **Context:** run the gateway and Cartly together with one command; Ollama stays on the host (GPU); keys never baked into images.
+- **Decision:**
+  - One `Dockerfile` (`python:3.12.15-slim`, uv 0.12.23 copied from its official image, `uv sync --frozen --no-dev`, unprivileged user). `docker-compose.yml` runs it twice: `gateway` (port 8000) and `cartly` (port 8001).
+  - Keys come from `.env` through `env_file` at container start. `.dockerignore` excludes `.env`, `app/data/`, `*.db`, tests, evals and docs, so neither keys nor local data can enter a build.
+  - The gateway reaches Ollama at `host.docker.internal`. Providers get an optional `base_url_env`: an env var that replaces `base_url` when set. Ollama's is `OLLAMA_BASE_URL`, so the same `providers.toml` works locally and in Docker. `extra_hosts: host-gateway` makes the name work on Linux too.
+  - Cartly's three SQLite files live in the `cartly-data` volume (`CARTLY_DB=/data/cartly.db`). The existing `seed.ensure_seeded` creates the demo data on first start. Cartly starts after the gateway's health check passes.
+- **Alternatives:** a second providers file for Docker (two files to keep in step); Ollama in a container (GPU passthrough on Windows needs extra setup, and the model would download again); two images (same dependencies twice).
+- **Evidence:**
+  - `docker compose build` and `up` on Docker Desktop 29.9.3: both containers healthy, all four providers enabled from `.env`;
+  - a `fast` request served by `ollama` (`x-gateway-attempts: ollama:200`) from inside the container, with no change to Ollama's settings;
+  - Cartly seeded 14 emails on first start;
+  - black-box tests: `base_url_env` replaces `base_url` when set, `base_url` is used when it's empty, and an invalid value refuses to start.
+
+### C7.3 Screenshots from real data
+- **Context:** clean screenshots of each phase's key screen, light and dark.
+- **Decision:**
+  - `scripts/screenshots.py` drives headless Edge (or Chrome) over the Chrome DevTools Protocol, at 1440×900 with 2× pixel density.
+  - It runs against the Docker stack on a freshly reset demo, with real triage and real drafts. Each screen is captured twice by switching `prefers-color-scheme`, so both modes show identical data.
+  - `websockets` (already installed through uvicorn) is declared as a dev dependency (user's request): the script imports it directly.
+  - The demo data is reset afterwards.
+- **Alternatives:** Playwright (a large new dependency plus browser downloads); scripted fake-provider drafts (not the real product).
+- **Evidence:** 14 PNGs in `docs/screenshots/` (4.9 MB), checked by eye.
+
+### C7.4 Secret scan before publishing: two scanners, report only
+- **Context:** the repository is about to be published. Our own SECRET detector measured 75% recall on unseen data (D4b.0), so the user asked for a second, independent scanner too.
+- **Decision:**
+  - **Own detector:** `gateway/pii.py` (`detectors_for` + `find_spans`, SECRET type) over every blob reachable from all refs and the reflog, plus unreachable objects (`git fsck --unreachable`), and over every commit message. Extra patterns: `*_API_KEY=` assignments, `gsk_`, `AIza`, `sk-`, `sk-ant-`, `gh*_`, PEM private keys.
+  - **The real keys:** the values in `.env` were compared in memory with every blob and commit message, and never printed.
+  - **gitleaks** v8.30.1, from its Docker image (nothing installed): `gitleaks git /repo --redact --log-opts="--all --reflog"`.
+  - **Never committed:** every path in the history was checked for `.env`, `*.db` and `app/data/`.
+  - Findings are reported with masked values only. History is not rewritten.
+- **Result:** no real secret.
+  - 2 refs, 23 commits, 248 blobs (0 unreachable). Neither `.env` value appears anywhere. No `.env`, database or `app/data/` file was ever committed (92 paths checked; `git log --all -- .env app/data/` is empty).
+  - The own detector and the extra patterns hit 40 (file, value) pairs. gitleaks found 19 matches in 5 commits. Both point to the same places:
+    - `evals/pii.jsonl`: the PII eval's synthetic positives (Groq-, OpenAI-, GitHub-, Slack-, Google- and Stripe-style keys, a JWT, a PEM block, passwords). Each row is labelled as an example, and u-pii-06 and u-pii-11 are the user's deliberately nonfunctional keys. Also the hard negatives (a UUID, a git SHA, an id in a URL), which the detector is expected to flag.
+    - `tests/blackbox/test_pii.py`: fixture keys (`gsk_A1b2…`, `sk_test_FA…`) and a `[SECRET_1]` placeholder.
+    - `tests/blackbox/test_tools.py`: a fake Gemini thought signature.
+    - `docs/decisions.md`: placeholder text such as `[SECRET_1]` (own detector only).
+  - The phase 7 changes were scanned the same way when staged, before this commit.
+- **Alternatives:** our detector alone (75% recall on unseen data); rewriting history to drop the eval fixtures (they're fakes, and the PII eval needs them).
+- **Evidence:** the scan output above. The scan script is a one-off, kept out of the repository.

@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 from app import pricing
@@ -149,7 +149,9 @@ def _live_days(conn: sqlite3.Connection, start: date) -> dict[date, dict]:
     for r in conn.execute("SELECT at, provider, prompt_tokens, completion_tokens FROM ai_calls"):
         d0 = _local_day(r["at"])
         if d0 and d0 >= start:
-            day(d0)["ai_cost"] += pricing.cost_usd(r["provider"], r["prompt_tokens"], r["completion_tokens"])
+            # Priced on the request's own (UTC) day: a later price never rewrites it (C7.1).
+            billed = datetime.fromisoformat(r["at"]).astimezone(timezone.utc).date()
+            day(d0)["ai_cost"] += pricing.cost_usd(r["provider"], billed, r["prompt_tokens"], r["completion_tokens"])
     return days
 
 
@@ -165,7 +167,7 @@ def _history_days(conn: sqlite3.Connection, until: date | None) -> dict[date, di
         d["teams"].update(json.loads(r["teams"]))
         d["drafts"].update(json.loads(r["drafts"]))
         d["actions"].update(json.loads(r["actions"]))
-        d["ai_cost"] = sum(pricing.cost_usd(p, t[0], t[1]) for p, t in json.loads(r["tokens"]).items())
+        d["ai_cost"] = sum(pricing.cost_usd(p, d0, t[0], t[1]) for p, t in json.loads(r["tokens"]).items())
         days[d0] = d
     return days
 

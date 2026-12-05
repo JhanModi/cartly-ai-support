@@ -145,3 +145,28 @@ def test_invalid_pii_config_refuses_to_start(tmp_path, pii, expected):
     p = provider_b("http://127.0.0.1:1")
     out = _run_gateway_expecting_failure(write_providers_toml(tmp_path / "p.toml", [p], pii=pii))
     assert expected in out
+
+
+def test_base_url_env_replaces_base_url_when_set(fake_b_service, tmp_path):
+    p = provider_b("http://127.0.0.1:1", base_url_env="FAKE_B_URL")       # unreachable unless replaced
+    gw = start_gateway(tmp_path, [p], {"FAKE_B_URL": f"{fake_b_service.url}/v1"})
+    try:
+        resp = httpx.post(f"{gw.url}/v1/chat/completions", json=chat_body(), timeout=10)
+        assert resp.status_code == 200 and resp.headers["x-gateway-attempts"] == "b:200"
+    finally:
+        _stop(gw.process)
+
+
+def test_base_url_is_used_when_base_url_env_is_unset(fake_b_service, tmp_path):
+    p = provider_b(fake_b_service.url, base_url_env="FAKE_B_URL_UNSET")
+    gw = start_gateway(tmp_path, [p], {"FAKE_B_URL_UNSET": ""})
+    try:
+        assert httpx.post(f"{gw.url}/v1/chat/completions", json=chat_body(), timeout=10).status_code == 200
+    finally:
+        _stop(gw.process)
+
+
+def test_invalid_base_url_env_value_refuses_to_start(tmp_path):
+    p = provider_b("http://127.0.0.1:1", base_url_env="BAD_URL")
+    out = _run_gateway_expecting_failure(write_providers_toml(tmp_path / "p.toml", [p]), {"BAD_URL": "ftp://x"})
+    assert "BAD_URL must start with http:// or https://" in out

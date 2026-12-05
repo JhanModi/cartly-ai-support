@@ -3,6 +3,8 @@
 # Fields:
 #   name              unique, [a-z0-9_-]; appears in headers and logs
 #   base_url          OpenAI-compatible base URL (ending in /v1)
+#   base_url_env      optional; name of an env var that replaces base_url when set
+#                     (Docker sets OLLAMA_BASE_URL to reach Ollama on the host)
 #   api_key_env       name of the env var holding the key ("" = no key)
 #   model             model id sent upstream
 #   max_tokens_param  "max_tokens" or "max_completion_tokens"
@@ -76,6 +78,7 @@ reasoning_effort = "low"
 name = "ollama"
 # 127.0.0.1, not localhost: on Windows localhost may resolve to IPv6 first.
 base_url = "http://127.0.0.1:11434/v1"
+base_url_env = "OLLAMA_BASE_URL"   # docker-compose.yml: http://host.docker.internal:11434/v1
 api_key_env = ""
 model = "qwen3.5:4b"
 max_tokens_param = "max_tokens"

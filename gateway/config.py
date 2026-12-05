@@ -138,8 +138,17 @@ def _parse_provider(index: int, raw: Any) -> ProviderConfig:
         raise ConfigError(f"{where}: name must match [a-z0-9_-]{{1,64}}")
 
     base_url = req_str("base_url").rstrip("/")
+    # Optional: an env var that, when set, replaces base_url (e.g. host.docker.internal in Docker).
+    base_url_env = raw.get("base_url_env", "")
+    if not isinstance(base_url_env, str):
+        raise ConfigError(f"{where}: base_url_env must be a string")
+    if base_url_env.strip() and os.environ.get(base_url_env.strip(), "").strip():
+        base_url = os.environ[base_url_env.strip()].strip().rstrip("/")
+        where_url = f"{where}: {base_url_env.strip()}"
+    else:
+        where_url = f"{where}: base_url"
     if not base_url.startswith(("http://", "https://")):
-        raise ConfigError(f"{where}: base_url must start with http:// or https://")
+        raise ConfigError(f"{where_url} must start with http:// or https://")
 
     if "api_key_env" not in raw:
         raise ConfigError(f"{where}: api_key_env is required (use \"\" for no key)")

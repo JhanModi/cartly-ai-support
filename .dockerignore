@@ -1,0 +1,21 @@
+# Never in an image: secrets and local data.
+.env
+.env.*
+!.env.example
+app/data/
+*.db
+*.db-*
+
+# Not needed to run.
+.git/
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+evals/
+examples/
+docs/
+scripts/
+start.bat
+.claude/
