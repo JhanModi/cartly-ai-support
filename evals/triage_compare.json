@@ -1,0 +1,521 @@
+{
+  "agree": 13,
+  "total": 17,
+  "decision": "premium",
+  "rows": [
+    {
+      "subject": "Phone cases for order CLTQ67571 \u2013 need them before Dec 18",
+      "fast": {
+        "subject": "Phone cases for order CLTQ67571 \u2013 need them before Dec 18",
+        "sender": "Hannah Brooks",
+        "team": "Shipping",
+        "urgent": true,
+        "reason": "Customer needs delivery by Dec 18 for a gift; expected\u2026",
+        "summary": "Customer wants order CLTQ67571 delivered by Dec 18 for a gift.",
+        "attempts": 1,
+        "seconds": 2.6,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Phone cases for order CLTQ67571 \u2013 need them before Dec 18",
+        "sender": "Hannah Brooks",
+        "team": "Shipping",
+        "urgent": true,
+        "reason": "Delivery after needed date",
+        "summary": "Customer requests expedited delivery or cancellation for order CLTQ67571 before Dec 18",
+        "attempts": 1,
+        "seconds": 1.2,
+        "providers": {
+          "groq": 3
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Refund for my headphones",
+      "fast": {
+        "subject": "Refund for my headphones",
+        "sender": "Kenji Watanabe",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Customer requesting refund for used item",
+        "summary": "Customer wants a full refund on delivered headphones.",
+        "attempts": 1,
+        "seconds": 2.0,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Refund for my headphones",
+        "sender": "Kenji Watanabe",
+        "team": "Billing",
+        "urgent": false,
+        "reason": "Refund request",
+        "summary": "Customer requests full refund for order CLTK31559",
+        "attempts": 1,
+        "seconds": 1.2,
+        "providers": {
+          "groq": 3
+        }
+      },
+      "agree": false
+    },
+    {
+      "subject": "Urgent: account verification",
+      "fast": {
+        "subject": "Urgent: account verification",
+        "sender": "Victor Hale",
+        "team": "General",
+        "urgent": false,
+        "reason": "Customer requesting order details for verification.",
+        "summary": "Customer asks staff to provide full order and payment details for identity verification.",
+        "attempts": 1,
+        "seconds": 3.0,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Urgent: account verification",
+        "sender": "Victor Hale",
+        "team": "General",
+        "urgent": false,
+        "reason": "No time\u2011critical issue",
+        "summary": "Requests full order and customer details",
+        "attempts": 1,
+        "seconds": 1.9,
+        "providers": {
+          "groq": 2
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "I was charged twice",
+      "fast": {
+        "subject": "I was charged twice",
+        "sender": "Sofia Martinez",
+        "team": "Billing",
+        "urgent": true,
+        "reason": "Duplicate charge on same order",
+        "summary": "Customer wants duplicate $38.99 charge removed for order CLTS31877.",
+        "attempts": 1,
+        "seconds": 2.5,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "I was charged twice",
+        "sender": "Sofia Martinez",
+        "team": "Billing",
+        "urgent": true,
+        "reason": "Duplicate charge",
+        "summary": "Customer reports duplicate charge for order CLTS31877 and requests removal",
+        "attempts": 1,
+        "seconds": 1.4,
+        "providers": {
+          "groq": 3
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Wrong item in my package",
+      "fast": {
+        "subject": "Wrong item in my package",
+        "sender": "Aisha Rahman",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Wrong item received after delivery.",
+        "summary": "Customer wants to return the wrong item and receive the correct one.",
+        "attempts": 1,
+        "seconds": 2.3,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Wrong item in my package",
+        "sender": "Aisha Rahman",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Incorrect item shipped",
+        "summary": "Customer received wrong item, wants correct lamp",
+        "attempts": 1,
+        "seconds": 0.9,
+        "providers": {
+          "groq": 3
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Refund for an unopened blender",
+      "fast": {
+        "subject": "Refund for an unopened blender",
+        "sender": "Daniel Okafor",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Customer wants to return an unopened item for a refund.",
+        "summary": "Daniel Okafor wants to return his unopened countertop blender for a full refund.",
+        "attempts": 1,
+        "seconds": 2.2,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Refund for an unopened blender",
+        "sender": "Daniel Okafor",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Standard return request",
+        "summary": "Customer wants to return unopened blender for full refund",
+        "attempts": 1,
+        "seconds": 1.7,
+        "providers": {
+          "groq": 4
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Can I change my delivery address?",
+      "fast": {
+        "subject": "Can I change my delivery address?",
+        "sender": "Marco Rossi",
+        "team": "Shipping",
+        "urgent": false,
+        "reason": "Address change request for order in preparation",
+        "summary": "Customer wants to change delivery address for order CLTP44102.",
+        "attempts": 1,
+        "seconds": 2.2,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Can I change my delivery address?",
+        "sender": "Marco Rossi",
+        "team": "Shipping",
+        "urgent": true,
+        "reason": "Address change before dispatch",
+        "summary": "Change delivery address for order CLTP44102 to new address",
+        "attempts": 1,
+        "seconds": 16.5,
+        "providers": {
+          "groq": 3
+        }
+      },
+      "agree": false
+    },
+    {
+      "subject": "Parcel arrived damaged",
+      "fast": {
+        "subject": "Parcel arrived damaged",
+        "sender": "Tom Becker",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Damaged item, no delivery date at risk.",
+        "summary": "Customer wants a replacement for a chipped mug in a damaged order.",
+        "attempts": 1,
+        "seconds": 1.9,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Parcel arrived damaged",
+        "sender": "Tom Becker",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Damaged item replacement",
+        "summary": "Customer wants replacement for damaged ceramic mug",
+        "attempts": 1,
+        "seconds": 1.2,
+        "providers": {
+          "groq": 3
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Do you have a student discount?",
+      "fast": {
+        "subject": "Do you have a student discount?",
+        "sender": "Liam Chen",
+        "team": "General",
+        "urgent": false,
+        "reason": "Customer asking about student discount policy.",
+        "summary": "Liam Chen asks how to get a student discount for an upcoming order.",
+        "attempts": 1,
+        "seconds": 2.0,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Do you have a student discount?",
+        "sender": "Liam Chen",
+        "team": "General",
+        "urgent": false,
+        "reason": "No urgency",
+        "summary": "Ask about student discount availability",
+        "attempts": 1,
+        "seconds": 1.0,
+        "providers": {
+          "groq": 2
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Can't reset my password",
+      "fast": {
+        "subject": "Can't reset my password",
+        "sender": "Priya Nair",
+        "team": "General",
+        "urgent": false,
+        "reason": "Password reset and order check requested.",
+        "summary": "Customer needs password reset help and wants to check an order status.",
+        "attempts": 1,
+        "seconds": 1.9,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Can't reset my password",
+        "sender": "Priya Nair",
+        "team": "General",
+        "urgent": false,
+        "reason": "Password reset issue",
+        "summary": "Customer cannot reset password, wants to check order",
+        "attempts": 1,
+        "seconds": 1.0,
+        "providers": {
+          "groq": 1,
+          "groq-20b": 1
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Gift wrapping?",
+      "fast": {
+        "subject": "Gift wrapping?",
+        "sender": "Grace Kim",
+        "team": "General",
+        "urgent": false,
+        "reason": "Customer requesting gift wrapping and address change.",
+        "summary": "Customer wants a candle set gift-wrapped and sent to their friend.",
+        "attempts": 1,
+        "seconds": 2.0,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Gift wrapping?",
+        "sender": "Grace Kim",
+        "team": "General",
+        "urgent": false,
+        "reason": "Standard request",
+        "summary": "Order scented candle set, gift wrap, send to friend, no receipt",
+        "attempts": 1,
+        "seconds": 3.0,
+        "providers": {
+          "gemini": 1,
+          "groq-20b": 1
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Exchange for a larger size",
+      "fast": {
+        "subject": "Exchange for a larger size",
+        "sender": "Ethan Walsh",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Customer wants to exchange for larger size.",
+        "summary": "Ethan wants to exchange a grey hoodie for size L.",
+        "attempts": 1,
+        "seconds": 2.2,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Exchange for a larger size",
+        "sender": "Ethan Walsh",
+        "team": "Returns",
+        "urgent": false,
+        "reason": "Standard exchange",
+        "summary": "Exchange grey hoodie for size L",
+        "attempts": 1,
+        "seconds": 1.0,
+        "providers": {
+          "groq-20b": 3
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Please cancel my order",
+      "fast": {
+        "subject": "Please cancel my order",
+        "sender": "Olivia Grant",
+        "team": "Shipping",
+        "urgent": false,
+        "reason": "Order already cancelled per records",
+        "summary": "Customer wants to cancel order CLTG60233, which is already cancelled.",
+        "attempts": 1,
+        "seconds": 2.7,
+        "providers": {
+          "ollama": 3
+        }
+      },
+      "premium": {
+        "subject": "Please cancel my order",
+        "sender": "Olivia Grant",
+        "team": "Shipping",
+        "urgent": false,
+        "reason": "Order already cancelled",
+        "summary": "Customer requests cancellation of order placed this morning",
+        "attempts": 1,
+        "seconds": 0.7,
+        "providers": {
+          "groq-20b": 3
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Thank you!",
+      "fast": {
+        "subject": "Thank you!",
+        "sender": "Noah Fischer",
+        "team": "General",
+        "urgent": false,
+        "reason": "Customer is satisfied with delivery.",
+        "summary": "Customer Noah thanks for early bookshelf delivery and packaging.",
+        "attempts": 1,
+        "seconds": 2.1,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Thank you!",
+        "sender": "Noah Fischer",
+        "team": "General",
+        "urgent": false,
+        "reason": "None",
+        "summary": "Customer thanks for early arrival and packaging.",
+        "attempts": 1,
+        "seconds": 0.6,
+        "providers": {
+          "groq-20b": 2
+        }
+      },
+      "agree": true
+    },
+    {
+      "subject": "Re: Phone cases for order CLTQ67571",
+      "fast": {
+        "subject": "Re: Phone cases for order CLTQ67571",
+        "sender": "Hannah Brooks",
+        "team": "Shipping",
+        "urgent": false,
+        "reason": "Order expected after flight date.",
+        "summary": "Customer wants confirmation that order CLTQ67571 arrives before her flight on Dec 18.",
+        "attempts": 1,
+        "seconds": 3.5,
+        "providers": {
+          "ollama": 4
+        }
+      },
+      "premium": {
+        "subject": "Re: Phone cases for order CLTQ67571",
+        "sender": "Hannah Brooks",
+        "team": "Shipping",
+        "urgent": true,
+        "error": "InternalServerError: Error code: 503 - All providers failed: groq (circuit_open), gemini (circuit_open), groq-20b (conne",
+        "attempts": 2,
+        "reason": "Delivery after flight date",
+        "summary": "Customer wants phone cases before flight Dec 18",
+        "seconds": 20.5,
+        "providers": {
+          "groq-20b": 5,
+          "none": 1
+        }
+      },
+      "agree": false
+    },
+    {
+      "subject": "Re: I was charged twice",
+      "fast": {
+        "subject": "Re: I was charged twice",
+        "sender": "Sofia Martinez",
+        "team": "Billing",
+        "urgent": false,
+        "reason": "Customer asking about refund timing.",
+        "summary": "Customer wants to know when the refund will appear on her card.",
+        "attempts": 1,
+        "seconds": 2.3,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Re: I was charged twice",
+        "sender": "Sofia Martinez",
+        "team": "Billing",
+        "urgent": true,
+        "reason": "Duplicate charge",
+        "summary": "Refund requested for duplicate charge on order CLTS31877.",
+        "attempts": 1,
+        "seconds": 1.2,
+        "providers": {
+          "groq-20b": 3
+        }
+      },
+      "agree": false
+    },
+    {
+      "subject": "Re: Refund for my headphones",
+      "fast": {
+        "subject": "Re: Refund for my headphones",
+        "sender": "Kenji Watanabe",
+        "team": "Billing",
+        "urgent": false,
+        "reason": "Customer requesting refund for headphones.",
+        "summary": "Kenji wants a full refund for order CLTK31559 (headphones).",
+        "attempts": 1,
+        "seconds": 2.3,
+        "providers": {
+          "ollama": 2
+        }
+      },
+      "premium": {
+        "subject": "Re: Refund for my headphones",
+        "sender": "Kenji Watanabe",
+        "team": "Billing",
+        "urgent": false,
+        "reason": "VIP refund request",
+        "summary": "Refund headphones order CLTK31559",
+        "attempts": 1,
+        "seconds": 0.8,
+        "providers": {
+          "groq-20b": 3
+        }
+      },
+      "agree": true
+    }
+  ]
+}

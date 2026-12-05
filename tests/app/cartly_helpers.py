@@ -19,6 +19,10 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DRAFT_FAILED = "Couldn't draft a reply right now, please try again."
 _procs: list[subprocess.Popen] = []
+# Triage (Phase 5) runs in the background on every seeded email. Tests that aren't about triage
+# point it at an unreachable address, so it never uses up their fake's scripts; it fails quietly,
+# which also shows the inbox works without tags.
+NO_TRIAGE = {"CARTLY_TRIAGE_URL": "http://127.0.0.1:9/v1"}
 
 
 def free_port() -> int:
@@ -84,7 +88,7 @@ def app_env(tmp_path_factory, fake):
     d = tmp_path_factory.mktemp("cartly_app")
     db = d / "cartly.db"
     env = {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"{fake}/v1", "CARTLY_DRAFT_TIMEOUT_S": "5",
-           "CARTLY_FOLLOWUP_DELAY_S": "0"}
+           "CARTLY_FOLLOWUP_DELAY_S": "0", **NO_TRIAGE}
     url, proc = _start("app.main", env, d / "app.log")
     yield url, db
     _stop(proc)
@@ -126,3 +130,8 @@ def _bodies(fake: str) -> list[dict]:
 
 def _tool_results(body: dict) -> list[str]:
     return [m["content"] for m in body["messages"] if m["role"] == "tool"]
+
+
+def _counts(summary: dict) -> dict:
+    """Waiting/done counts from /api/summary (ignores the triage progress counter)."""
+    return {k: summary[k] for k in ("waiting", "done")}

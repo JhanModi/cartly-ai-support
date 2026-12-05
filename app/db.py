@@ -24,7 +24,13 @@ CREATE TABLE IF NOT EXISTS emails (
     reply_body   TEXT,
     replied_at   TEXT,                       -- ISO 8601, UTC
     draft_thread TEXT,                       -- the paused draft's checkpoint thread (Phase 3)
-    memory_pending INTEGER NOT NULL DEFAULT 0 -- sent, notes not written yet (Phase 4)
+    memory_pending INTEGER NOT NULL DEFAULT 0, -- sent, notes not written yet (Phase 4)
+    -- Triage (Phase 5): pending -> done, or retry -> done/failed (at most two attempts).
+    triage_state   TEXT NOT NULL DEFAULT 'pending' CHECK (triage_state IN ('pending', 'retry', 'done', 'failed')),
+    team           TEXT,                     -- Billing / Shipping / Returns / General
+    urgent         INTEGER,
+    urgent_reason  TEXT,
+    triage_summary TEXT                      -- one line for staff
 );
 
 -- Demo follow-ups (Phase 4): arrive once, a few seconds after the trigger email is answered.
@@ -144,18 +150,60 @@ def _preview(body: str) -> str:
 
 def summary(conn: sqlite3.Connection) -> dict:
     counts = dict(conn.execute("SELECT status, COUNT(*) FROM emails GROUP BY status").fetchall())
-    return {"waiting": counts.get("waiting", 0), "done": counts.get("done", 0)}
+    # "sorted" changes whenever triage finishes an email, so the page knows to refresh the list.
+    settled = conn.execute("SELECT COUNT(*) FROM emails WHERE triage_state IN ('done', 'failed')").fetchone()[0]
+    return {"waiting": counts.get("waiting", 0), "done": counts.get("done", 0), "sorted": settled}
 
 
 def list_emails(conn: sqlite3.Connection, status: str) -> list[dict]:
     order = "received_at DESC" if status == "waiting" else "replied_at DESC, received_at DESC"
     rows = conn.execute(
-        f"SELECT id, sender_name, subject, body, received_at, is_read, status, replied_at "
-        f"FROM emails WHERE status = ? ORDER BY {order}", (status,)).fetchall()
+        f"SELECT id, sender_name, subject, body, received_at, is_read, status, replied_at, triage_state, team, "
+        f"urgent, urgent_reason, triage_summary FROM emails WHERE status = ? ORDER BY {order}", (status,)).fetchall()
     return [{"id": r["id"], "sender_name": r["sender_name"], "subject": r["subject"],
              "preview": _preview(r["body"]), "received_at": r["received_at"],
-             "replied_at": r["replied_at"], "is_read": bool(r["is_read"]), "status": r["status"]}
+             "replied_at": r["replied_at"], "is_read": bool(r["is_read"]), "status": r["status"],
+             **_tags(r)}
             for r in rows]
+
+
+def _tags(r: sqlite3.Row) -> dict:
+    """Triage tags for the page; all None until triage has succeeded (pending, or both attempts failed)."""
+    if r["triage_state"] != "done":
+        return {"team": None, "urgent": False, "urgent_reason": None, "summary": None}
+    return {"team": r["team"], "urgent": bool(r["urgent"]), "urgent_reason": r["urgent_reason"] if r["urgent"] else None,
+            "summary": r["triage_summary"]}
+
+
+TRIAGE_COLUMNS = ("triage_state", "team", "urgent", "urgent_reason", "triage_summary")
+
+
+def next_to_triage(conn: sqlite3.Connection) -> dict | None:
+    """Newest untriaged email first; second attempts only once no first attempts are waiting."""
+    for state in ("pending", "retry"):
+        r = conn.execute("SELECT * FROM emails WHERE triage_state = ? ORDER BY received_at DESC, id DESC LIMIT 1",
+                         (state,)).fetchone()
+        if r is not None:
+            return dict(r)
+    return None
+
+
+# Both match the row on id AND arrival time: if the demo data was reset meanwhile, the result
+# belongs to an email that no longer exists and is dropped.
+_SAME_ROW = "id = ? AND received_at = ? AND triage_state IN ('pending', 'retry')"
+
+
+def save_triage(conn: sqlite3.Connection, email: dict, team: str, urgent: bool, reason: str, summary_: str) -> None:
+    conn.execute(f"UPDATE emails SET triage_state = 'done', team = ?, urgent = ?, urgent_reason = ?, triage_summary = ? "
+                 f"WHERE {_SAME_ROW}", (team, int(urgent), reason, summary_, email["id"], email["received_at"]))
+
+
+def triage_failed(conn: sqlite3.Connection, email: dict) -> str | None:
+    """One more attempt later after a first failure; no tags after a second. Returns the new state."""
+    conn.execute(f"UPDATE emails SET triage_state = CASE triage_state WHEN 'pending' THEN 'retry' ELSE 'failed' END "
+                 f"WHERE {_SAME_ROW}", (email["id"], email["received_at"]))
+    r = conn.execute("SELECT triage_state FROM emails WHERE id = ?", (email["id"],)).fetchone()
+    return r[0] if r else None
 
 
 def get_email(conn: sqlite3.Connection, email_id: int) -> dict | None:
@@ -165,6 +213,13 @@ def get_email(conn: sqlite3.Connection, email_id: int) -> dict | None:
     d = dict(r)
     d["is_read"] = bool(d["is_read"])
     return d
+
+
+def email_view(email: dict) -> dict:
+    """An email for the page: internal columns out, triage tags in the same shape as the list."""
+    tags = _tags(email)
+    out = {k: v for k, v in email.items() if k not in TRIAGE_COLUMNS and k not in ("draft_thread", "memory_pending")}
+    return {**out, **tags}
 
 
 def mark_read(conn: sqlite3.Connection, email_id: int) -> None:

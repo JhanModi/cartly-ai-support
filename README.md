@@ -324,7 +324,8 @@ gateway/         the service (FastAPI + httpx); routing.py = token estimate + ru
 fake_provider/   controllable fake OpenAI endpoint used by the tests
 examples/        quickstart using the official openai SDK
 evals/           routing eval (routing.jsonl, routing.py, split.py, label.py, test_runs.jsonl),
-                 PII eval (pii.jsonl, pii.py, pii_runs.jsonl), output_lengths.py (+ .jsonl)
+                 PII eval (pii.jsonl, pii.py, pii_runs.jsonl), output_lengths.py (+ .jsonl),
+                 triage_compare.py (+ .json): Cartly triage, fast vs premium
 docs/            decisions.md: one entry per design decision
 tests/blackbox/  tests that only talk HTTP to the running processes
 app/             Cartly Support: AI-assisted support inbox on top of the gateway
@@ -385,6 +386,32 @@ replies are sent. Also: action cards now sit above Regenerate/Send, Send asks be
 card undecided, and a duplicate charge shows as "Charged twice".
 Plain-English explainer: [docs/explainers/phase4.md](docs/explainers/phase4.md).
 
+Phase 5, smart triage: every email is sorted once when it arrives, by `app/triage.py` (OpenAI
+Agents SDK, `openai-agents`).
+- **How it works:**
+  - a Triage agent hands off to one specialist: Billing, Shipping, Returns or General;
+  - the specialist may use read-only lookups for the sender only (the same `CustomerScope`), then
+    calls a `file_triage` tool with urgency (urgent / normal), a short reason and a one-line
+    summary;
+  - code checks the result and saves it on the email.
+- **Gateway fit:**
+  - the SDK uses `OpenAIChatCompletionsModel` with our gateway's base URL;
+  - tracing is disabled, so nothing goes to OpenAI;
+  - the result comes back through a tool call because the gateway doesn't forward `response_format`.
+- **Background worker:** triages one email at a time (seeded emails at startup, follow-ups when
+  they arrive) and never blocks the inbox. A failed email gets one more try after the others; if
+  that fails too, it shows without tags.
+- **Model:** `CARTLY_TRIAGE_MODEL`, default `premium`. The local `fast` model was tried first, but
+  in the one-off comparison (`evals/triage_compare.py`, decision C5.4) it agreed with premium on
+  team and urgency for 13 of 17 emails, and the rule needed 15. Runs are spaced
+  `CARTLY_TRIAGE_PACE_S` apart (default 8) to stay inside the free per-minute limits.
+- **Inbox:** rows show the team tag, a red Urgent flag with its reason, and the summary in place of
+  the raw preview. Filter chips: All, Urgent, Billing, Shipping, Returns.
+- **Repeat issue:** an opened email may show "Repeat issue: damaged item, October", added by code
+  (`app/repeat.py`) from the sender's previous conversations in the last 6 months.
+
+Plain-English explainer: [docs/explainers/phase5.md](docs/explainers/phase5.md).
+
 ```
 start.bat                                    :: Windows: gateway + app, opens the browser
 uv run uvicorn app.main:app --port 8001      # or just the app (gateway on 8000)
@@ -398,7 +425,10 @@ uv run python -m app.seed                    # reset the inbox and store records
   - `CARTLY_DB`;
   - `CARTLY_GATEWAY_MODEL` (default `premium`);
   - `CARTLY_DRAFT_TIMEOUT_S` (default 60, per gateway call);
-  - `CARTLY_FOLLOWUP_DELAY_S` (default 5; how long after Send a demo follow-up arrives).
+  - `CARTLY_FOLLOWUP_DELAY_S` (default 5; how long after Send a demo follow-up arrives);
+  - `CARTLY_TRIAGE_MODEL` (default `premium`), `CARTLY_TRIAGE_URL` (default: the gateway URL),
+    `CARTLY_TRIAGE_TIMEOUT_S` (default 60, per call), `CARTLY_TRIAGE_PACE_S` (default 8, seconds
+    between triage runs).
 
 ## Setup
 Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 if needed.

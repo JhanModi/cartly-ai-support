@@ -12,8 +12,8 @@ from datetime import date
 import httpx
 import pytest
 
-from cartly_helpers import (DRAFT_FAILED, _admin, _bodies, _find, _seed, _start, _stop, _tool_results, _waiting,
-                      free_port)
+from cartly_helpers import (DRAFT_FAILED, NO_TRIAGE, _admin, _bodies, _counts, _find, _seed, _start, _stop,
+                            _tool_results, _waiting, free_port)
 
 
 # ---------------------------------------------------------------- page
@@ -30,8 +30,8 @@ def test_page_and_assets_are_served(app):
 
 def test_seeded_inbox_has_the_required_situations(app):
     data = app.get("/api/emails", params={"status": "waiting"}).json()
-    assert data["summary"] == {"waiting": 11, "done": 3}
-    assert app.get("/api/summary").json() == {"waiting": 11, "done": 3}
+    assert _counts(data["summary"]) == {"waiting": 11, "done": 3}
+    assert _counts(app.get("/api/summary").json()) == {"waiting": 11, "done": 3}
     times = [e["received_at"] for e in data["emails"]]
     assert times == sorted(times, reverse=True)  # newest first
     assert {"id", "sender_name", "subject", "preview", "received_at", "is_read"} <= set(data["emails"][0])
@@ -66,7 +66,7 @@ def test_seed_resets_the_inbox(app, app_env):
     email = _waiting(app)[0]
     assert app.post(f"/api/emails/{email['id']}/send", json={"body": "Thanks!"}).status_code == 200
     _seed(app_env[1])
-    assert app.get("/api/summary").json() == {"waiting": 11, "done": 3}
+    assert _counts(app.get("/api/summary").json()) == {"waiting": 11, "done": 3}
 
 
 # ---------------------------------------------------------------- customer card
@@ -225,7 +225,7 @@ def test_draft_failures_show_one_friendly_message(app, fake, cfg):
 
 def test_draft_when_the_gateway_is_not_running(tmp_path):
     db = tmp_path / "cartly.db"
-    url, proc = _start("app.main", {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"http://127.0.0.1:{free_port()}/v1"},
+    url, proc = _start("app.main", {**NO_TRIAGE, "CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"http://127.0.0.1:{free_port()}/v1"},
                        tmp_path / "app.log")
     try:
         email = httpx.get(f"{url}/api/emails", timeout=5).json()["emails"][0]  # first start seeds itself
@@ -242,7 +242,7 @@ def test_send_moves_the_email_to_done(app):
     r = app.post(f"/api/emails/{email['id']}/send", json={"body": "  Hi! We'll check.\n\nCartly Support  "})
     assert r.status_code == 200
     data = r.json()
-    assert data["summary"] == {"waiting": 10, "done": 4}
+    assert _counts(data["summary"]) == {"waiting": 10, "done": 4}
     assert data["email"]["status"] == "done" and data["email"]["reply_body"] == "Hi! We'll check.\n\nCartly Support"
     assert email["id"] not in [e["id"] for e in _waiting(app)]
     done = app.get("/api/emails", params={"status": "done"}).json()["emails"]
@@ -258,7 +258,7 @@ def test_send_needs_a_reply_and_bad_requests_stay_friendly(app):
     assert r.status_code == 400 and r.json() == {"message": "Write a reply before sending."}
     r = app.post(f"/api/emails/{email['id']}/send", content=b"not json", headers={"Content-Type": "application/json"})
     assert r.status_code == 400 and set(r.json()) == {"message"}
-    assert app.get("/api/summary").json() == {"waiting": 11, "done": 3}
+    assert _counts(app.get("/api/summary").json()) == {"waiting": 11, "done": 3}
 
 
 def test_draft_spacing_is_normalized(app, fake):

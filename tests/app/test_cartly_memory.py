@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
-from cartly_helpers import _admin, _bodies, _find, _start, _stop, _tool_results, _waiting
+from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, _waiting
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 MEMORY_TOOLS = {"get_my_orders", "get_order", "get_payments", "lookup_policy", "suggest_refund",
@@ -237,7 +237,7 @@ def test_notes_can_be_deleted_only_through_the_senders_own_email(app):
 def test_memory_survives_a_restart(fake, tmp_path):
     from cartly_helpers import _seed
     db = tmp_path / "cartly.db"
-    env = {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"{fake}/v1", "CARTLY_DRAFT_TIMEOUT_S": "5",
+    env = {**NO_TRIAGE, "CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"{fake}/v1", "CARTLY_DRAFT_TIMEOUT_S": "5",
            "CARTLY_FOLLOWUP_DELAY_S": "0"}
     _seed(db)
     url, proc = _start("app.main", env, tmp_path / "app1.log")

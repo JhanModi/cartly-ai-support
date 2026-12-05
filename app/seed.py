@@ -470,7 +470,7 @@ def ensure_seeded(path: Path | None = None) -> None:
     with db.connect(path) as conn:
         empty = db.is_empty(conn)
         has_store = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] > 0
-        current = db.has_column(conn, "emails", "memory_pending") and db.has_column(conn, "orders", "dispatch_by")
+        current = db.has_column(conn, "emails", "triage_state") and db.has_column(conn, "orders", "dispatch_by")
     if empty or not has_store or not current:
         reset(path)
 

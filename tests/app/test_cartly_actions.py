@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
-from cartly_helpers import _admin, _bodies, _find, _start, _stop, _tool_results, free_port
+from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, free_port
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 
@@ -222,7 +222,7 @@ def test_bad_decisions_get_friendly_messages(app, fake):
 # ---------------------------------------------------------------- survives a restart
 
 def test_a_paused_draft_survives_a_restart(fake, tmp_path):
-    env = {"CARTLY_DB": str(tmp_path / "cartly.db"), "CARTLY_GATEWAY_URL": f"{fake}/v1",
+    env = {**NO_TRIAGE, "CARTLY_DB": str(tmp_path / "cartly.db"), "CARTLY_GATEWAY_URL": f"{fake}/v1",
            "CARTLY_DRAFT_TIMEOUT_S": "5"}
     _admin(fake, script=[
         {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": {"order_number": "CLTQ67571"}}]},
@@ -252,7 +252,7 @@ def test_a_paused_draft_survives_a_restart(fake, tmp_path):
 
 def test_unreachable_ai_after_approval_still_reports_the_action(fake, tmp_path):
     """The action is done once approved; if rewording fails, code writes the sentence."""
-    env = {"CARTLY_DB": str(tmp_path / "cartly.db"), "CARTLY_GATEWAY_URL": f"{fake}/v1",
+    env = {**NO_TRIAGE, "CARTLY_DB": str(tmp_path / "cartly.db"), "CARTLY_GATEWAY_URL": f"{fake}/v1",
            "CARTLY_DRAFT_TIMEOUT_S": "5"}
     _admin(fake, script=[
         {"tool_calls": [{"name": "suggest_refund", "arguments": {"payment_id": 2}}]},

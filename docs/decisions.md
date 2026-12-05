@@ -1018,3 +1018,100 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Context:** the plan's live check expected Aisha's draft to acknowledge October's damaged mug set.
 - **Observed (live, 2026-12-04):** the memory block reached the model (checked in the saved draft state). Four drafts, two of them from Groq's 120b, never mentioned October, even with a direct prompt rule (rule 7, kept in its general form). Hannah's follow-up did use memory: "expected Wednesday, December 16, before your flight on December 18".
 - **Options, not built:** a code-written sentence when a previous conversation shows we got an order wrong; or accept it, since the screen shows the history to the person sending.
+
+## Cartly Support, phase 5: smart triage with the OpenAI Agents SDK
+
+### C5.1 openai-agents 0.24.0, checked against the gateway before building
+- **Context:** the user asked for triage built with the OpenAI Agents SDK, pointed at our gateway, with nothing sent to OpenAI, and the version named before adding it.
+- **Decision:**
+  - `openai-agents==0.24.0` (2026-10-15), the newest version allowed by `exclude-newer = 2026-11-18`. 0.25.0 came out 39 minutes after the cutoff. Approved by the user before adding.
+  - `openai==3.54.0` moves from dev to runtime dependencies, since the app imports it directly now.
+  - New packages it brings: mcp, mcp-types, griffelib, jsonschema (+ referencing, rpds-py, attrs), pyjwt, cryptography (+ cffi, pycparser), python-multipart, sse-starlette, pywin32. websockets goes from 17.4 down to 16.1.1, because 0.24.0 needs `<17`.
+  - The model is `OpenAIChatCompletionsModel(model=..., openai_client=AsyncOpenAI(base_url=<gateway>/v1, max_retries=0))`.
+  - Tracing is off twice: `set_tracing_disabled(True)` at import, and `RunConfig(tracing_disabled=True)` on every run.
+- **Evidence:** I checked this in a scratch venv before adding it, against the real gateway and model "fast":
+  - the gateway log shows only `POST /v1/chat/completions`, served by ollama;
+  - with a guard on every socket connect and on the SDK's trace exporter, the only connection was 127.0.0.1 and there were 0 exports, with `OPENAI_API_KEY` unset;
+  - handoffs picked Billing, Shipping and Returns correctly.
+  - In tests, the triage requests carry the configured model and handoff tools, and the app log never mentions tracing.
+
+### C5.2 Triage shape: one Triage agent, four specialists, results through a tool
+- **Context:** the specialist must return team, urgency, a short reason and a one-line summary.
+- **Decision:**
+  - The Triage agent hands off to Billing, Shipping, Returns or General. General was added for 4 demo emails (password, discount, gift wrapping, thanks) and has no filter chip.
+  - Each specialist ends by calling `file_triage(urgency, urgency_reason, summary)`, which stops the run (`stop_at_tool_names`).
+  - The team is filled in by code from the specialist that ran.
+  - Code checks the result:
+    - urgency must be urgent or normal;
+    - an urgent result must have a reason;
+    - the reason is capped at 60 characters and the summary at 110;
+    - anything else means triage failed.
+  - Specialists get read-only lookups on the existing `CustomerScope`, so the customer comes from the sender address in code: Billing gets payments and orders, Shipping and Returns get orders and one order, General gets none.
+  - The email goes in as the user message ("From / Subject / body"), and both prompts say it is customer-written data.
+  - `temperature=0`, `max_turns=6`.
+- **Alternatives:** the SDK's structured `output_type` (see C5.3); one agent with no handoffs (simpler, but the user asked for handoffs); letting the specialist name the team (a small model can mislabel).
+- **Evidence:** tests check the 4 handoff tools on the first request and each specialist's own tools; Hannah's lookup result has her order and nobody else's.
+
+### C5.3 Gateway gaps found: `response_format` not forwarded; Groq's stricter tool schemas
+- **Context:** structured output through the SDK sends `response_format: json_schema`.
+- **Decision:**
+  - **Known gap, for later, not fixed now:** the gateway doesn't forward `response_format` (it is logged in `ignored_params`), so a JSON schema can't be enforced through it. Triage works around it by returning its result through a tool call, and tools are forwarded.
+  - Groq rejects a tool schema that has `required` but no (or empty) `properties`. That is how the SDK writes handoffs and argument-less tools. Triage gives those `{"type": "object", "properties": {}, "additionalProperties": false}` instead.
+  - The local model ignores `tool_choice: "required"`, and Groq turns it into an error ("Tool choice is required, but model did not call a tool") when the model writes text anyway. So tool_choice stays "auto". When a model writes text instead of handing off or calling `file_triage`, code nudges once ("Hand off to exactly one team now." / "Call file_triage now."), then gives up for this attempt.
+- **Evidence:**
+  - gateway log: `invalid JSON schema for tool transfer_to_billing … 'required' present but 'properties' is missing` (then the same for `get_my_orders`); after the fix, premium triage works;
+  - scratch check: 1 of 4 local runs wrote text without the nudge;
+  - live, with "required": Victor's email failed its first attempt on that Groq error instead of being nudged.
+
+### C5.4 Model choice: fast (local) vs premium on the 17 demo emails
+- **Context:** triage is internal; the user asked to try "fast" first and keep it if it agrees with premium on team and urgency for nearly all; otherwise use premium.
+- **Decision:** **premium.** fast and premium agreed on team and urgency for 13 of 17, short of 15, so `CARTLY_TRIAGE_MODEL` defaults to `premium`. Team alone agreed on 16 of 17 (Kenji's used-headphones refund: fast said Returns, premium Billing); urgency alone on 14 of 17. fast missed two urgent cases that premium caught (Marco's address change before dispatch; Hannah's follow-up about her flight) and premium flagged Sofia's "when will the refund show?" follow-up as urgent, which is arguable. Because premium uses the free plans, the worker leaves `CARTLY_TRIAGE_PACE_S` (default 8 s, the same gap as the comparison run) between triage runs, so a fresh demo takes about 2 minutes to tag. Per the user's instruction this was one quick run, with no prompt tuning to reach the threshold afterwards.
+- **Rule (fixed before the run):** at least 15 of 17 must agree on both team and urgency.
+- **Evidence:** `evals/triage_compare.py`, results in `evals/triage_compare.json`.
+| Email | fast | premium | Agree |
+|---|---|---|---|
+| Phone cases for order CLTQ67571 – need them before Dec 18 | Shipping, urgent | Shipping, urgent | yes |
+| Refund for my headphones | Returns, normal | Billing, normal | **no** |
+| Urgent: account verification | General, normal | General, normal | yes |
+| I was charged twice | Billing, urgent | Billing, urgent | yes |
+| Wrong item in my package | Returns, normal | Returns, normal | yes |
+| Refund for an unopened blender | Returns, normal | Returns, normal | yes |
+| Can I change my delivery address? | Shipping, normal | Shipping, urgent | **no** |
+| Parcel arrived damaged | Returns, normal | Returns, normal | yes |
+| Do you have a student discount? | General, normal | General, normal | yes |
+| Can't reset my password | General, normal | General, normal | yes |
+| Gift wrapping? | General, normal | General, normal | yes |
+| Exchange for a larger size | Returns, normal | Returns, normal | yes |
+| Please cancel my order | Shipping, normal | Shipping, normal | yes |
+| Thank you! | General, normal | General, normal | yes |
+| Re: Phone cases for order CLTQ67571 | Shipping, normal | Shipping, urgent | **no** |
+| Re: I was charged twice | Billing, normal | Billing, urgent | **no** |
+| Re: Refund for my headphones | Billing, normal | Billing, normal | yes |
+
+- Timing: fast 2.3 s per email (all served by ollama); premium 3.3 s per email. Premium was served by groq at first, then by groq-20b and once by gemini as Groq's per-minute limit was reached; one premium request failed over inside the gateway.
+- Earlier smoke run (before the fixes in C5.3): premium failed on every email because Groq rejected the handoff schemas, and fast missed Hannah's dated deadline. The specialist prompt was then made explicit about named dates, once, before the counted run.
+- The counted run used `tool_choice: "required"`; it was switched to "auto" afterwards (C5.3). The comparison was not repeated.
+
+### C5.5 When triage runs: once on arrival, one more try on failure (user-revised)
+- **Context:** triage must run once when an email arrives (seeded emails and follow-ups too) and never block the inbox. The user revised the plan: a failed email gets one more attempt after the rest, at most 2, so a demo doesn't show untagged emails from one missed tool call.
+- **Decision:**
+  - New columns on `emails`: `triage_state` (pending → done; or retry → done/failed), `team`, `urgent`, `urgent_reason` and `triage_summary`.
+  - One background worker, started in the lifespan, takes the newest pending email first, and second attempts only when no first attempts are waiting. It wakes when a follow-up arrives and checks every 2 s otherwise, which also picks up a demo reset made while the app runs.
+  - Results are saved only if the row still has the same id and arrival time, so a reset during a run can't tag the wrong email.
+  - `/api/summary` has a `sorted` count; the page's 5-second poll reloads the list when it changes.
+- **Alternatives:** triage inside the seed script (the gateway may not be up); retrying forever (the user capped it at 2).
+- **Evidence:** tests:
+  - a first failure (text twice, or urgent without a reason) is fixed on the second attempt;
+  - two failures leave no tags and the raw preview;
+  - with the provider returning 503, the inbox still works, every email shows untagged, and the fake gets exactly 2 × 14 requests;
+  - a follow-up is triaged when it arrives.
+
+### C5.6 Repeat-issue badge from code
+- **Context:** "Repeat issue: <past problem, month>" when the customer's history has a similar problem in the last 6 months; code, not AI.
+- **Decision:**
+  - `app/repeat.py` holds a keyword table of problem kinds in families: damaged item and wrong item (item), late delivery (delivery), double charge (billing), password problem (account).
+  - The current email is classified from its subject and body; past conversations (sender's own, through `CustomerMemory`) from their subject and what the customer wrote.
+  - A shared family within 183 days gives "Repeat issue: <past kind>, <Month>".
+  - Past conversations about the same order number, or with the same subject once "Re:" is removed, are the same issue, not a repeat.
+  - It's computed when the email is opened.
+- **Evidence:** tests: Aisha's wrong-item email shows "Repeat issue: damaged item, <month 50 days ago>"; Hannah's follow-up, Daniel, Kenji and Tom (no account) show none.

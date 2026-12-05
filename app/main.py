@@ -1,4 +1,4 @@
-"""Cartly Support: an AI-assisted support inbox (Phase 4: remembers customers).
+"""Cartly Support: an AI-assisted support inbox (Phase 5: smart triage).
 
     uv run uvicorn app.main:app --port 8001
 
@@ -8,7 +8,9 @@ http://127.0.0.1:8000/v1), looks up the sender's own store records and may sugge
 Suggestions are checked in code; a person approves or dismisses each one, and only then does
 code carry it out. Paused drafts are saved by a LangGraph checkpointer. After a reply is sent, a
 background step writes short notes about the customer to a LangGraph store (app/memory.py); the
-next draft for that customer starts with them.
+next draft for that customer starts with them. Every email that arrives is triaged once in the
+background (app/triage.py, OpenAI Agents SDK, model CARTLY_TRIAGE_MODEL): team, urgency and a
+one-line summary for the inbox; a failed email gets one more try, then simply shows no tags.
 Messages returned to the page are friendly, user-facing text only; technical detail
 goes to the server log.
 """
@@ -30,7 +32,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 from pydantic import BaseModel
 
-from app import db, drafts, memory, seed, store
+from app import db, drafts, memory, repeat, seed, store, triage
 
 STATIC = Path(__file__).resolve().parent / "static"
 DRAFT_FAILED = "Couldn't draft a reply right now, please try again."
@@ -39,6 +41,10 @@ ACTION_GONE = "This suggestion isn't available anymore. Please refresh the page.
 ACTION_FAILED = "Couldn't save that right now, please try again."
 NOTE_GONE = "This note has already been removed."
 DEFAULT_FOLLOWUP_DELAY_S = 5.0
+DEFAULT_TRIAGE_MODEL = "premium"   # fast agreed on 13 of 17, the rule needed 15 (C5.4)
+DEFAULT_TRIAGE_TIMEOUT_S = 60.0
+DEFAULT_TRIAGE_PACE_S = 8.0        # gap between triage runs: stays inside the free per-minute limits
+TRIAGE_POLL_S = 2.0                # also picks up a demo reset made while the app runs
 
 log = logging.getLogger("cartly")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -59,6 +65,10 @@ async def lifespan(app: FastAPI):
             pending = db.memory_pending_ids(conn)
         for email_id in pending:                  # sent before a restart, notes not written yet
             _background(app, email_id, delay=0)
+        app.state.triage_model = _triage_model()
+        app.state.triage_wake = asyncio.Event()
+        worker = asyncio.create_task(_triage_worker(app))
+        app.state.tasks.add(worker)
         yield
         for task in list(app.state.tasks):
             task.cancel()
@@ -122,6 +132,56 @@ def _followup_delay() -> float:
         return DEFAULT_FOLLOWUP_DELAY_S
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.environ.get(name) or default))
+    except ValueError:
+        return default
+
+
+def _triage_model():
+    url = (os.environ.get("CARTLY_TRIAGE_URL") or drafts.gateway_url()).rstrip("/")
+    try:
+        timeout = float(os.environ.get("CARTLY_TRIAGE_TIMEOUT_S") or DEFAULT_TRIAGE_TIMEOUT_S)
+    except ValueError:
+        timeout = DEFAULT_TRIAGE_TIMEOUT_S
+    return triage.build_model(url, os.environ.get("CARTLY_TRIAGE_MODEL") or DEFAULT_TRIAGE_MODEL, timeout)
+
+
+async def _triage_worker(app_: FastAPI) -> None:
+    """Triage arriving emails one at a time; never blocks the inbox. At most two attempts each."""
+    wake: asyncio.Event = app_.state.triage_wake
+    pace = _env_float("CARTLY_TRIAGE_PACE_S", DEFAULT_TRIAGE_PACE_S)
+    while True:
+        wake.clear()
+        try:
+            with db.connect() as conn:
+                email = db.next_to_triage(conn)
+                customer = store.customer_for_email(conn, email["sender_email"]) if email else None
+        except Exception:  # noqa: BLE001 - e.g. the database is being reset; try again shortly
+            log.exception("triage: couldn't read the inbox")
+            email = None
+        if email is None:
+            try:
+                await asyncio.wait_for(wake.wait(), TRIAGE_POLL_S)
+            except asyncio.TimeoutError:
+                pass
+            continue
+        try:
+            result = await triage.run(app_.state.triage_model, email, customer)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - TriageFailed or anything unexpected: no tags
+            with db.connect() as conn:
+                state = db.triage_failed(conn, email)
+            log.warning("triage failed for email %s (now %s): %s", email["id"], state, e)
+        else:
+            with db.connect() as conn:
+                db.save_triage(conn, email, result.team, result.urgent, result.reason, result.summary)
+            log.info("triage email=%s team=%s urgent=%s", email["id"], result.team, result.urgent)
+        await asyncio.sleep(pace)
+
+
 def _background(app_: FastAPI, email_id: int, delay: float) -> None:
     task = asyncio.create_task(_after_send(app_, email_id, delay))
     app_.state.tasks.add(task)
@@ -147,6 +207,7 @@ async def _after_send(app_: FastAPI, email_id: int, delay: float) -> None:
     with db.connect() as conn:
         if db.deliver_followups(conn, email_id):
             log.info("follow-up arrived for email %s", email_id)
+            app_.state.triage_wake.set()          # triage the new arrival right away
         db.memory_done(conn, email_id)
 
 
@@ -154,6 +215,18 @@ async def _memory_view(request: Request, email: dict, customer: dict | None) -> 
     if customer is None:
         return None
     return await memory.CustomerMemory(request.app.state.memory, customer).view(exclude_email_id=email["id"])
+
+
+async def _repeat_badge(request: Request, email: dict, customer: dict | None) -> str | None:
+    """Code, not AI: a similar problem in this sender's own history in the last 6 months."""
+    if customer is None:
+        return None
+    try:
+        past = await memory.CustomerMemory(request.app.state.memory, customer).conversations(email["id"])
+        return repeat.badge(email, past)
+    except Exception:  # noqa: BLE001 - a badge is a nice-to-have
+        log.exception("repeat badge failed for email %s", email["id"])
+        return None
 
 
 async def _card(request: Request, email: dict) -> dict:
@@ -177,11 +250,10 @@ async def open_email(email_id: int, request: Request):
         email["actions_taken"] = db.actions_for_email(conn, email_id)
         customer = store.customer_for_email(conn, email["sender_email"])
     email["customer"] = await _card(request, email)
+    email["repeat_issue"] = await _repeat_badge(request, email, customer)
     # A draft paused for approval comes back, even after a restart.
     email["draft"] = await drafts.current(request.app.state.llm, request.app.state.checkpointer, email, customer)
-    email.pop("draft_thread", None)
-    email.pop("memory_pending", None)
-    return email
+    return db.email_view(email)
 
 
 @app.post("/api/emails/{email_id}/draft")
@@ -242,9 +314,7 @@ async def send(email_id: int, payload: SendBody, request: Request):
             return _message(409, "This email has already been answered.")
         db.mark_sent(conn, email_id, reply)  # simulated: nothing leaves the app
         # Pending suggestions are simply left undone: nothing happens without an approval.
-        sent = db.get_email(conn, email_id)
-        sent.pop("draft_thread", None)
-        sent.pop("memory_pending", None)
+        sent = db.email_view(db.get_email(conn, email_id))
         sent["actions_taken"] = db.actions_for_email(conn, email_id)
         summary = db.summary(conn)
     # Notes about the customer are written in the background; the reply is sent either way.

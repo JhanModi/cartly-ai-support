@@ -10,6 +10,21 @@ const state = {
   drafts: {},   // email id -> { text, basedOn, actions, status: "idle" | "loading" | "ready", busy, error }
   summary: null,
   openConversations: new Set(),   // expanded "Previous conversations" rows
+  filter: "all",                  // inbox chip: all | urgent | Billing | Shipping | Returns
+};
+
+const FILTERS = [
+  { key: "all", label: "All" },
+  { key: "urgent", label: "Urgent" },
+  { key: "Billing", label: "Billing" },
+  { key: "Shipping", label: "Shipping" },
+  { key: "Returns", label: "Returns" },
+];
+const EMPTY_FILTER = {
+  urgent: "Nothing urgent here.",
+  Billing: "No billing emails here.",
+  Shipping: "No shipping emails here.",
+  Returns: "No returns emails here.",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -102,14 +117,63 @@ async function loadList() {
   renderList();
 }
 
+function matchesFilter(e, key) {
+  if (key === "all") return true;
+  if (key === "urgent") return e.urgent;
+  return e.team === key;
+}
+
+function renderChips() {
+  const bar = $("chips");
+  bar.textContent = "";
+  for (const f of FILTERS) {
+    const n = state.emails.filter((e) => matchesFilter(e, f.key)).length;
+    const chip = el("button", `chip chip-${f.key.toLowerCase()}`);
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", String(state.filter === f.key));
+    if (state.filter === f.key) chip.classList.add("is-active");
+    if (!n && f.key !== "all") chip.classList.add("is-zero");
+    chip.append(el("span", null, f.label), el("span", "chip-count", String(n)));
+    chip.addEventListener("click", () => { state.filter = f.key; renderList(); });
+    bar.append(chip);
+  }
+}
+
+function itemTags(e) {
+  if (!e.team && !e.urgent) return null;
+  const row = el("div", "item-tags");
+  if (e.urgent) {
+    const flag = el("span", "flag-urgent", "Urgent");
+    row.append(flag);
+    if (e.urgent_reason) {
+      const reason = el("span", "urgent-reason", e.urgent_reason);
+      reason.title = e.urgent_reason;
+      row.append(reason);
+    }
+  }
+  if (e.team) row.append(el("span", `team team-${e.team.toLowerCase()}`, e.team));
+  return row;
+}
+
 function renderList() {
   listEl.textContent = "";
+  renderChips();
   if (!state.emails.length) {
     const msg = state.folder === "waiting" ? "Nothing waiting. Nice work!" : "No answered emails yet.";
     listEl.append(el("li", "list-empty", msg));
     return;
   }
-  for (const e of state.emails) {
+  const shown = state.emails.filter((e) => matchesFilter(e, state.filter));
+  if (!shown.length) {
+    const li = el("li", "list-empty", EMPTY_FILTER[state.filter] || "Nothing here.");
+    const all = el("button", "link-button", "Show all");
+    all.type = "button";
+    all.addEventListener("click", () => { state.filter = "all"; renderList(); });
+    li.append(el("br"), all);
+    listEl.append(li);
+    return;
+  }
+  for (const e of shown) {
     const li = el("li");
     const btn = el("button", "item");
     btn.type = "button";
@@ -123,7 +187,10 @@ function renderList() {
     const top = el("div", "item-top");
     top.append(el("span", "item-name", e.sender_name),
                el("span", "item-time", shortTime(state.folder === "done" && e.replied_at ? e.replied_at : e.received_at)));
-    btn.append(top, el("div", "item-subject", e.subject), el("div", "item-preview", e.preview));
+    btn.append(top, el("div", "item-subject", e.subject));
+    const tags = itemTags(e);
+    if (tags) btn.append(tags);
+    btn.append(el("div", e.summary ? "item-preview is-summary" : "item-preview", e.summary || e.preview));
     btn.addEventListener("click", () => openEmail(e.id));
     li.append(btn);
     listEl.append(li);
@@ -184,7 +251,13 @@ function renderReader(keepScroll = false) {
   who.append(el("div", "from-name", e.sender_name), el("div", "from-email", e.sender_email));
   from.append(el("div", "avatar", initials(e.sender_name)), who, el("div", "from-time", longTime(e.received_at)));
 
-  wrap.append(el("h1", "subject", e.subject), from, el("div", "body", e.body));
+  wrap.append(el("h1", "subject", e.subject));
+  if (e.repeat_issue) {
+    const badge = el("p", "repeat-issue");
+    badge.append(el("span", "repeat-icon", "↻"), el("span", null, e.repeat_issue));
+    wrap.append(badge);
+  }
+  wrap.append(from, el("div", "body", e.body));
   wrap.append(e.status === "done" ? sentSection(e) : replySection(e));
 
   const layout = el("div", "reading");
@@ -523,7 +596,8 @@ async function checkForNewEmails() {
   if (document.hidden || !state.summary) return;
   let summary;
   try { summary = await api("/api/summary"); } catch { return; }
-  if (summary.waiting === state.summary.waiting && summary.done === state.summary.done) return;
+  if (summary.waiting === state.summary.waiting && summary.done === state.summary.done
+      && summary.sorted === state.summary.sorted) return;
   const before = state.summary.waiting;
   try { await loadList(); } catch { return; }
   if (summary.waiting > before && state.folder === "waiting") toast("New email");
