@@ -83,7 +83,8 @@ def fake(tmp_path_factory):
 def app_env(tmp_path_factory, fake):
     d = tmp_path_factory.mktemp("cartly_app")
     db = d / "cartly.db"
-    env = {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"{fake}/v1", "CARTLY_DRAFT_TIMEOUT_S": "5"}
+    env = {"CARTLY_DB": str(db), "CARTLY_GATEWAY_URL": f"{fake}/v1", "CARTLY_DRAFT_TIMEOUT_S": "5",
+           "CARTLY_FOLLOWUP_DELAY_S": "0"}
     url, proc = _start("app.main", env, d / "app.log")
     yield url, db
     _stop(proc)

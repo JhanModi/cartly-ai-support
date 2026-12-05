@@ -8,6 +8,8 @@ const state = {
   selectedId: null,
   selected: null,
   drafts: {},   // email id -> { text, basedOn, actions, status: "idle" | "loading" | "ready", busy, error }
+  summary: null,
+  openConversations: new Set(),   // expanded "Previous conversations" rows
 };
 
 const $ = (id) => document.getElementById(id);
@@ -83,6 +85,7 @@ function toast(text) {
 // ---------------------------------------------------------------- summary + list
 
 function renderSummary(summary) {
+  state.summary = summary;
   const s = $("summary");
   s.textContent = "";
   const w = el("strong", null, String(summary.waiting));
@@ -165,8 +168,9 @@ async function openEmail(id) {
   renderReader();
 }
 
-function renderReader() {
+function renderReader(keepScroll = false) {
   const e = state.selected;
+  const scroll = readerEl.scrollTop;
   readerEl.textContent = "";
   if (!e) { renderEmpty(); return; }
 
@@ -186,7 +190,7 @@ function renderReader() {
   const layout = el("div", "reading");
   layout.append(back, wrap, customerCard(e));
   readerEl.append(layout);
-  readerEl.scrollTop = 0;
+  readerEl.scrollTop = keepScroll ? scroll : 0;
 }
 
 function customerCard(e) {
@@ -216,13 +220,84 @@ function customerCard(e) {
       if (o.shipping) facts.push(o.shipping);
       for (const p of o.payments || []) facts.push(`${p.amount} ${p.status.toLowerCase()}`);
       if (facts.length) li.append(el("div", "order-facts", facts.join(" · ")));
+      if (o.charged_twice) li.append(el("div", "order-alert", o.charged_twice));
       if (o.address) li.append(el("div", "order-facts", `Delivering to ${o.address}`));
       for (const n of o.notes || []) li.append(el("div", "order-note", n));
       list.append(li);
     }
     card.append(list);
+    if (c.memory) card.append(...memorySections(e, c.memory));
   }
   return card;
+}
+
+function memorySections(e, mem) {
+  const known = el("div", "memory-block");
+  known.append(el("p", "card-label", "What we know"));
+  if (!mem.notes.length) {
+    known.append(el("p", "customer-meta", "Nothing yet"));
+  } else {
+    const list = el("ul", "notes");
+    for (const n of mem.notes) {
+      const li = el("li", n.kind === "fact" ? "note" : "note is-claim");
+      const text = el("div", "note-body");
+      text.append(el("div", "note-text", n.text), el("div", "note-source", n.source));
+      const x = el("button", "note-delete", "×");
+      x.type = "button";
+      x.title = "Remove this note";
+      x.setAttribute("aria-label", "Remove this note");
+      x.addEventListener("click", () => deleteNote(e.id, n.id, x));
+      li.append(text, x);
+      list.append(li);
+    }
+    known.append(list);
+  }
+  const past = el("div", "memory-block");
+  past.append(el("p", "card-label", "Previous conversations"));
+  if (!mem.conversations.length) {
+    past.append(el("p", "customer-meta", "None yet"));
+  } else {
+    const list = el("ul", "convos");
+    for (const c of mem.conversations) {
+      const li = el("li", "convo");
+      const open = state.openConversations.has(c.id);
+      const head = el("button", "convo-head");
+      head.type = "button";
+      head.setAttribute("aria-expanded", String(open));
+      const top = el("div", "convo-top");
+      top.append(el("span", "convo-subject", c.subject), el("span", "convo-date", c.date));
+      head.append(top, el("div", "convo-outcome", c.outcome));
+      head.addEventListener("click", () => {
+        if (state.openConversations.has(c.id)) state.openConversations.delete(c.id);
+        else state.openConversations.add(c.id);
+        renderReader(true);
+      });
+      li.append(head);
+      if (open) {
+        const more = el("div", "convo-more");
+        more.append(el("div", "convo-label", "They wrote"), el("div", "convo-text", c.wrote),
+                    el("div", "convo-label", "We replied"), el("div", "convo-text", c.replied));
+        li.append(more);
+      }
+      list.append(li);
+    }
+    past.append(list);
+  }
+  return [known, past];
+}
+
+async function deleteNote(emailId, noteId, button) {
+  button.disabled = true;
+  try {
+    const data = await api(`/api/emails/${emailId}/notes/${noteId}`, { method: "DELETE" });
+    if (state.selected && state.selected.id === emailId && state.selected.customer) {
+      state.selected.customer.memory = data.memory;
+    }
+    toast("Note removed");
+  } catch (err) {
+    toast(err.message);
+  }
+  if (state.selectedId === emailId) renderReader(true);
 }
 
 function basedOnText(sources) {
@@ -276,11 +351,14 @@ function replySection(e) {
     regen.addEventListener("click", () => makeDraft(e.id));
     send.addEventListener("click", () => sendReply(e.id, send, regen));
     actions.append(regen, send);
-    if (d.busy) { regen.disabled = true; send.disabled = true; box.disabled = true; }
+    if (d.busy || d.confirmSend) { regen.disabled = true; send.disabled = true; }
+    if (d.busy) box.disabled = true;
     const footer = el("div", "draft-footer");
     footer.append(el("p", "based-on", d.status === "loading" ? "" : basedOnText(d.basedOn)), actions);
-    section.append(box, footer);
+    section.append(box);
     if (d.status !== "loading" && d.actions && d.actions.length) section.append(suggestionCards(e.id, d));
+    if (d.confirmSend) section.append(sendAnywayBar(e.id, d));
+    section.append(footer);
   }
   if (d.error) section.append(el("div", "notice", d.error));
   return section;
@@ -315,6 +393,28 @@ function suggestionCards(id, d) {
   }
   wrap.append(list);
   return wrap;
+}
+
+function undecided(d) {
+  return (d.actions || []).filter((a) => a.status === "pending").length;
+}
+
+function sendAnywayBar(id, d) {
+  const n = undecided(d);
+  const bar = el("div", "confirm-bar");
+  bar.setAttribute("role", "alert");
+  bar.append(el("span", "confirm-text", n === 1
+    ? "1 suggested action hasn't been decided. Send anyway?"
+    : `${n} suggested actions haven't been decided. Send anyway?`));
+  const buttons = el("div", "suggestion-actions");
+  const back = el("button", "btn btn-ghost btn-small", "Go back");
+  const go = el("button", "btn btn-primary btn-small", "Send anyway");
+  back.type = "button"; go.type = "button";
+  back.addEventListener("click", () => { d.confirmSend = false; renderReader(); });
+  go.addEventListener("click", () => { d.confirmSend = false; sendReply(id, go, back, true); });
+  buttons.append(back, go);
+  bar.append(buttons);
+  return bar;
 }
 
 // ---------------------------------------------------------------- actions
@@ -362,10 +462,11 @@ async function makeDraft(id) {
   if (state.selectedId === id) renderReader();
 }
 
-async function sendReply(id, sendBtn, regenBtn) {
+async function sendReply(id, sendBtn, regenBtn, anyway = false) {
   const d = state.drafts[id];
   const text = (d && d.text || "").trim();
   if (!text) { d.error = "Write a reply before sending."; renderReader(); return; }
+  if (!anyway && undecided(d) > 0) { d.confirmSend = true; d.error = ""; renderReader(); return; }
   sendBtn.disabled = true; regenBtn.disabled = true;
   sendBtn.textContent = "Sending…";
   try {
@@ -418,6 +519,16 @@ for (const t of document.querySelectorAll(".tab")) {
   t.addEventListener("click", () => switchFolder(t.dataset.folder));
 }
 
+async function checkForNewEmails() {
+  if (document.hidden || !state.summary) return;
+  let summary;
+  try { summary = await api("/api/summary"); } catch { return; }
+  if (summary.waiting === state.summary.waiting && summary.done === state.summary.done) return;
+  const before = state.summary.waiting;
+  try { await loadList(); } catch { return; }
+  if (summary.waiting > before && state.folder === "waiting") toast("New email");
+}
+
 (async function start() {
   try {
     await loadList();
@@ -425,4 +536,5 @@ for (const t of document.querySelectorAll(".tab")) {
     showListError(err);
   }
   renderEmpty();
+  setInterval(checkForNewEmails, 5000);
 })();

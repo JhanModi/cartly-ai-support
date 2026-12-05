@@ -364,18 +364,41 @@ tab lists the actions taken. Approve/Dismiss is `POST /api/emails/{id}/actions/{
 with `{"decision": "approve" | "dismiss", "draft": "<current text>"}`.
 Plain-English explainer: [docs/explainers/phase3.md](docs/explainers/phase3.md).
 
+Phase 4, remembers customers: long-term memory per customer in LangGraph's SQLite store
+(`app/memory.py`, `<db>-memory.db`). Each customer has a namespace for short notes and one for
+previous conversations. The namespace is chosen in code from the sender's address, as with the
+lookups. A `recall` node puts the sender's notes and recent conversations before the email, as a
+delimited `<customer_memory>` data block in the first request. There is no memory tool and no
+extra request. After Send, a background step writes notes:
+- approved actions become facts in code's words;
+- one AI request proposes up to 4 notes;
+- a note is a fact only if its order numbers, amounts and dates all match the records and it has
+  no other unknown words; everything else is stored as "Customer says: …";
+- notes are capped at about 120 characters, at most 20 per customer, and payment details are
+  dropped.
+
+Memory never makes an action valid (`app/actions.py` checks records only). The customer card
+shows "What we know" (with source and a × to delete:
+`DELETE /api/emails/{id}/notes/{note_id}`, sender's notes only) and "Previous conversations"
+(click to expand). Demo follow-ups arrive a few seconds after Hannah's, Sofia's and Kenji's
+replies are sent. Also: action cards now sit above Regenerate/Send, Send asks before leaving a
+card undecided, and a duplicate charge shows as "Charged twice".
+Plain-English explainer: [docs/explainers/phase4.md](docs/explainers/phase4.md).
+
 ```
 start.bat                                    :: Windows: gateway + app, opens the browser
 uv run uvicorn app.main:app --port 8001      # or just the app (gateway on 8000)
 uv run python -m app.seed                    # reset the inbox and store records
 ```
 - **Data:** `app/data/cartly.db` (SQLite, not committed). It is created on first start. Paused
-  drafts live in `app/data/cartly-drafts.db`; reseeding clears them.
+  drafts live in `app/data/cartly-drafts.db` and customer memory in `app/data/cartly-memory.db`.
+  Reseeding resets both.
 - **Settings:**
   - `CARTLY_GATEWAY_URL` (default `http://127.0.0.1:8000/v1`);
   - `CARTLY_DB`;
   - `CARTLY_GATEWAY_MODEL` (default `premium`);
-  - `CARTLY_DRAFT_TIMEOUT_S` (default 60, per gateway call).
+  - `CARTLY_DRAFT_TIMEOUT_S` (default 60, per gateway call);
+  - `CARTLY_FOLLOWUP_DELAY_S` (default 5; how long after Send a demo follow-up arrives).
 
 ## Setup
 Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 if needed.

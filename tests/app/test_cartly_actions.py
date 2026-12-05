@@ -103,8 +103,8 @@ def test_approve_refunds_once_and_rewrites_the_draft(app, fake):
         {"content": rewritten},
     ])
     email, draft = _draft(app, "two identical charges")
-    before = _order(app.get(f"/api/emails/{email['id']}").json()["customer"], "CLTS31877")["payments"]
-    assert [p["status"] for p in before] == ["Paid", "Paid"]
+    before = _order(app.get(f"/api/emails/{email['id']}").json()["customer"], "CLTS31877")
+    assert before["payments"] == [] and before["charged_twice"] == "Charged twice: $38.99 + $38.99"
 
     edited = draft["draft"].replace("Hi Sofia,", "Hi Sofia, thanks for your patience.")
     r = _decide(app, email, "s1", "approve", edited)
@@ -113,7 +113,8 @@ def test_approve_refunds_once_and_rewrites_the_draft(app, fake):
     assert data["draft"] == rewritten
     assert data["actions"] == [{"id": "s1", "status": "approved", "done": "Refunded $38.99 to Visa ending 4417",
                                 "text": draft["actions"][0]["text"]}]
-    assert [p["status"] for p in _order(data["customer"], "CLTS31877")["payments"]] == ["Paid", "Refunded"]
+    after = _order(data["customer"], "CLTS31877")
+    assert [p["status"] for p in after["payments"]] == ["Paid", "Refunded"] and after["charged_twice"] is None
 
     rewrite_request = _bodies(fake)[-1]["messages"][-1]["content"]
     assert "We have refunded the duplicate charge of $38.99 to your Visa ending 4417" in rewrite_request
@@ -207,7 +208,7 @@ def test_pending_suggestions_are_not_carried_out_on_send(app, fake):
     sent = app.post(f"/api/emails/{email['id']}/send", json={"body": draft["draft"]})
     assert sent.json()["email"]["actions_taken"] == []
     card = app.get(f"/api/emails/{email['id']}").json()["customer"]
-    assert [p["status"] for p in _order(card, "CLTS31877")["payments"]] == ["Paid", "Paid"]
+    assert _order(card, "CLTS31877")["charged_twice"] == "Charged twice: $38.99 + $38.99"
 
 
 def test_bad_decisions_get_friendly_messages(app, fake):

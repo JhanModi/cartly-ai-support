@@ -1,4 +1,4 @@
-"""Cartly Support: an AI-assisted support inbox (Phase 3: takes action, with approval).
+"""Cartly Support: an AI-assisted support inbox (Phase 4: remembers customers).
 
     uv run uvicorn app.main:app --port 8001
 
@@ -6,7 +6,9 @@ Serves one plain HTML/CSS/JS page and a small JSON API. Reply drafts come from a
 (app/agent.py) that calls the LLM gateway over HTTP (CARTLY_GATEWAY_URL, default
 http://127.0.0.1:8000/v1), looks up the sender's own store records and may suggest actions.
 Suggestions are checked in code; a person approves or dismisses each one, and only then does
-code carry it out. Paused drafts are saved by a LangGraph checkpointer.
+code carry it out. Paused drafts are saved by a LangGraph checkpointer. After a reply is sent, a
+background step writes short notes about the customer to a LangGraph store (app/memory.py); the
+next draft for that customer starts with them.
 Messages returned to the page are friendly, user-facing text only; technical detail
 goes to the server log.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,15 +27,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.store.sqlite.aio import AsyncSqliteStore
 from pydantic import BaseModel
 
-from app import db, drafts, seed, store
+from app import db, drafts, memory, seed, store
 
 STATIC = Path(__file__).resolve().parent / "static"
 DRAFT_FAILED = "Couldn't draft a reply right now, please try again."
 NOT_FOUND = "This email isn't in the inbox anymore."
 ACTION_GONE = "This suggestion isn't available anymore. Please refresh the page."
 ACTION_FAILED = "Couldn't save that right now, please try again."
+NOTE_GONE = "This note has already been removed."
+DEFAULT_FOLLOWUP_DELAY_S = 5.0
 
 log = logging.getLogger("cartly")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -43,9 +49,19 @@ async def lifespan(app: FastAPI):
     seed.ensure_seeded()
     app.state.llm = drafts.build_llm()
     app.state.locks = defaultdict(asyncio.Lock)   # one decision at a time per email
-    async with AsyncSqliteSaver.from_conn_string(str(db.checkpoints_path())) as saver:
+    app.state.tasks = set()                       # background memory steps (kept so they aren't lost)
+    async with AsyncSqliteSaver.from_conn_string(str(db.checkpoints_path())) as saver, \
+            AsyncSqliteStore.from_conn_string(str(db.memory_path())) as mem:
+        await mem.setup()
         app.state.checkpointer = saver
+        app.state.memory = mem
+        with db.connect() as conn:
+            pending = db.memory_pending_ids(conn)
+        for email_id in pending:                  # sent before a restart, notes not written yet
+            _background(app, email_id, delay=0)
         yield
+        for task in list(app.state.tasks):
+            task.cancel()
 
 
 app = FastAPI(title="Cartly Support", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -99,9 +115,54 @@ def _load(email_id: int) -> tuple[dict | None, dict | None]:
     return email, customer
 
 
-def _card(email: dict) -> dict:
+def _followup_delay() -> float:
+    try:
+        return max(0.0, float(os.environ.get("CARTLY_FOLLOWUP_DELAY_S", DEFAULT_FOLLOWUP_DELAY_S)))
+    except ValueError:
+        return DEFAULT_FOLLOWUP_DELAY_S
+
+
+def _background(app_: FastAPI, email_id: int, delay: float) -> None:
+    task = asyncio.create_task(_after_send(app_, email_id, delay))
+    app_.state.tasks.add(task)
+    task.add_done_callback(app_.state.tasks.discard)
+
+
+async def _after_send(app_: FastAPI, email_id: int, delay: float) -> None:
+    """Write the customer's notes, then let any demo follow-up arrive (at least `delay` after Send)."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        with db.connect() as conn:
+            email = db.get_email(conn, email_id)
+            customer = store.customer_for_email(conn, email["sender_email"]) if email else None
+            done = db.action_rows_for_email(conn, email_id)
+        if email is not None and email["status"] == "done":
+            await memory.remember(app_.state.llm, app_.state.memory, email, customer, email["reply_body"] or "", done)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - memory is best effort; the reply is already sent
+        log.exception("memory step failed for email %s", email_id)
+    await asyncio.sleep(max(0.0, delay - (loop.time() - started)))
     with db.connect() as conn:
-        return store.customer_card(conn, email["sender_email"])
+        if db.deliver_followups(conn, email_id):
+            log.info("follow-up arrived for email %s", email_id)
+        db.memory_done(conn, email_id)
+
+
+async def _memory_view(request: Request, email: dict, customer: dict | None) -> dict | None:
+    if customer is None:
+        return None
+    return await memory.CustomerMemory(request.app.state.memory, customer).view(exclude_email_id=email["id"])
+
+
+async def _card(request: Request, email: dict) -> dict:
+    with db.connect() as conn:
+        card = store.customer_card(conn, email["sender_email"])
+        customer = store.customer_for_email(conn, email["sender_email"])
+    if card.get("known"):
+        card["memory"] = await _memory_view(request, email, customer)
+    return card
 
 
 @app.get("/api/emails/{email_id}")
@@ -113,12 +174,13 @@ async def open_email(email_id: int, request: Request):
         if not email["is_read"]:
             db.mark_read(conn, email_id)
             email["is_read"] = True
-        email["customer"] = store.customer_card(conn, email["sender_email"])
         email["actions_taken"] = db.actions_for_email(conn, email_id)
         customer = store.customer_for_email(conn, email["sender_email"])
+    email["customer"] = await _card(request, email)
     # A draft paused for approval comes back, even after a restart.
     email["draft"] = await drafts.current(request.app.state.llm, request.app.state.checkpointer, email, customer)
     email.pop("draft_thread", None)
+    email.pop("memory_pending", None)
     return email
 
 
@@ -129,7 +191,8 @@ async def draft(email_id: int, request: Request):
         return _message(404, NOT_FOUND)
     async with request.app.state.locks[email_id]:
         try:
-            result = await drafts.start(request.app.state.llm, request.app.state.checkpointer, email, customer)
+            result = await drafts.start(request.app.state.llm, request.app.state.checkpointer, email, customer,
+                                        request.app.state.memory)
         except drafts.DraftUnavailable as e:
             log.warning("draft failed for email %s: %s", email_id, e)
             return _message(503, DRAFT_FAILED)
@@ -159,7 +222,7 @@ async def decide(email_id: int, action_id: str, payload: DecisionBody, request: 
             return _message(503, ACTION_FAILED)
     if result is None:
         return _message(409, ACTION_GONE)
-    return {**result, "customer": _card(email)}
+    return {**result, "customer": await _card(request, email)}
 
 
 class SendBody(BaseModel):
@@ -167,7 +230,7 @@ class SendBody(BaseModel):
 
 
 @app.post("/api/emails/{email_id}/send")
-def send(email_id: int, payload: SendBody):
+async def send(email_id: int, payload: SendBody, request: Request):
     reply = payload.body.strip()
     if not reply:
         return _message(400, "Write a reply before sending.")
@@ -181,5 +244,20 @@ def send(email_id: int, payload: SendBody):
         # Pending suggestions are simply left undone: nothing happens without an approval.
         sent = db.get_email(conn, email_id)
         sent.pop("draft_thread", None)
+        sent.pop("memory_pending", None)
         sent["actions_taken"] = db.actions_for_email(conn, email_id)
-        return {"email": sent, "summary": db.summary(conn)}
+        summary = db.summary(conn)
+    # Notes about the customer are written in the background; the reply is sent either way.
+    _background(request.app, email_id, delay=_followup_delay())
+    return {"email": sent, "summary": summary}
+
+
+@app.delete("/api/emails/{email_id}/notes/{note_id}")
+async def delete_note(email_id: int, note_id: str, request: Request):
+    email, customer = _load(email_id)
+    if email is None:
+        return _message(404, NOT_FOUND)
+    # Only the sender's own notes: the namespace comes from the email's sender, never the request.
+    if customer is None or not await memory.CustomerMemory(request.app.state.memory, customer).delete_note(note_id):
+        return _message(404, NOTE_GONE)
+    return {"memory": await _memory_view(request, email, customer)}

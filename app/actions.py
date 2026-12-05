@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from app import db
-from app.store import money, nice_date
+from app.store import money, nice_date, paid_twins
 
 KINDS = ("refund", "express", "address", "replacement", "return_label", "cancel")
 WRONG_OR_DAMAGED_DAYS = 7     # damaged_items policy
@@ -130,10 +130,7 @@ def _check_refund(ctx: _Ctx, args: dict) -> Suggestion | None:
         return None
     # Policy: only a duplicate (two completed payments, same order, amount and card) is refunded
     # here. Refund the later one of the pair, whichever of the two the model named.
-    twins = ctx.conn.execute(
-        "SELECT * FROM payments WHERE customer_id = ? AND order_number = ? AND amount_cents = ? "
-        "AND method = ? AND status = 'paid' ORDER BY created_at, id",
-        (ctx.customer["id"], p["order_number"], p["amount_cents"], p["method"])).fetchall()
+    twins = paid_twins(ctx.conn, ctx.customer["id"], p["order_number"], p["amount_cents"], p["method"])
     if len(twins) < 2:
         return None
     dup = twins[-1]

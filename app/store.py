@@ -43,6 +43,38 @@ def customer_for_email(conn: sqlite3.Connection, email: str) -> dict | None:
     return dict(r) if r else None
 
 
+def paid_twins(conn: sqlite3.Connection, customer_id: int, order_number: str, amount_cents: int,
+               method: str) -> list[sqlite3.Row]:
+    """Completed payments for one order with the same amount and card, oldest first.
+    Two or more is a duplicate charge (billing policy)."""
+    return conn.execute(
+        "SELECT * FROM payments WHERE customer_id = ? AND order_number = ? AND amount_cents = ? "
+        "AND method = ? AND status = 'paid' ORDER BY created_at, id",
+        (customer_id, order_number, amount_cents, method)).fetchall()
+
+
+def _payment_lines(conn: sqlite3.Connection, customer_id: int, number: str) -> tuple[list[dict], str | None]:
+    """The order's payments for the card, with a duplicate charge pulled out as one plain line."""
+    pays = conn.execute("SELECT amount_cents, method, status FROM payments WHERE order_number = ? "
+                        "ORDER BY created_at, id", (number,)).fetchall()
+    twice, seen = None, set()
+    for p in pays:
+        if p["status"] == "paid" and (p["amount_cents"], p["method"]) not in seen:
+            seen.add((p["amount_cents"], p["method"]))
+            twins = paid_twins(conn, customer_id, number, p["amount_cents"], p["method"])
+            if len(twins) >= 2 and twice is None:
+                twice = (p["amount_cents"], p["method"], len(twins))
+    lines = []
+    for p in pays:
+        if twice and p["status"] == "paid" and (p["amount_cents"], p["method"]) == twice[:2]:
+            continue
+        lines.append({"amount": money(p["amount_cents"]), "status": p["status"].capitalize()})
+    if twice is None:
+        return lines, None
+    label = "Charged twice" if twice[2] == 2 else f"Charged {twice[2]} times"
+    return lines, f"{label}: " + " + ".join([money(twice[0])] * twice[2])
+
+
 def _items(conn: sqlite3.Connection, number: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT i.qty, i.unit_price_cents, p.name, s.name AS shipped_name FROM order_items i "
@@ -85,13 +117,13 @@ def customer_card(conn: sqlite3.Connection, email: str) -> dict:
     orders = conn.execute("SELECT * FROM orders WHERE customer_id = ? ORDER BY placed_at DESC", (c["id"],)).fetchall()
     out = []
     for o in orders:
-        pays = conn.execute("SELECT amount_cents, status FROM payments WHERE order_number = ? ORDER BY created_at, id",
-                            (o["number"],)).fetchall()
+        payments, charged_twice = _payment_lines(conn, c["id"], o["number"])
         out.append({
             "number": o["number"], "items": _item_summary(_items(conn, o["number"])),
             "status": STATUS_LABEL[o["status"]], "status_key": o["status"], "date": _date_label(o),
             "shipping": o["shipping_method"],
-            "payments": [{"amount": money(p["amount_cents"]), "status": p["status"].capitalize()} for p in pays],
+            "payments": payments,
+            "charged_twice": charged_twice,
             "address": o["ship_to"] if o["status"] == "processing" else None,
             "notes": _card_notes(conn, o),
         })

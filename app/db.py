@@ -23,7 +23,19 @@ CREATE TABLE IF NOT EXISTS emails (
     is_read      INTEGER NOT NULL DEFAULT 0,
     reply_body   TEXT,
     replied_at   TEXT,                       -- ISO 8601, UTC
-    draft_thread TEXT                        -- the paused draft's checkpoint thread (Phase 3)
+    draft_thread TEXT,                       -- the paused draft's checkpoint thread (Phase 3)
+    memory_pending INTEGER NOT NULL DEFAULT 0 -- sent, notes not written yet (Phase 4)
+);
+
+-- Demo follow-ups (Phase 4): arrive once, a few seconds after the trigger email is answered.
+CREATE TABLE IF NOT EXISTS followups (
+    id                INTEGER PRIMARY KEY,
+    trigger_email_id  INTEGER NOT NULL REFERENCES emails(id),
+    sender_name       TEXT NOT NULL,
+    sender_email      TEXT NOT NULL,
+    subject           TEXT NOT NULL,
+    body              TEXT NOT NULL,
+    delivered         INTEGER NOT NULL DEFAULT 0
 );
 
 -- Store records (Phase 2). A sender is linked to a customer by email address.
@@ -90,7 +102,7 @@ CREATE TABLE IF NOT EXISTS actions (
     done_at       TEXT NOT NULL              -- ISO 8601, UTC
 );
 """
-TABLES = ("actions", "policies", "payments", "order_items", "orders", "products", "customers", "emails")
+TABLES = ("followups", "actions", "policies", "payments", "order_items", "orders", "products", "customers", "emails")
 
 PREVIEW_CHARS = 110
 
@@ -161,7 +173,26 @@ def mark_read(conn: sqlite3.Connection, email_id: int) -> None:
 
 def mark_sent(conn: sqlite3.Connection, email_id: int, reply: str) -> None:
     conn.execute("UPDATE emails SET status = 'done', is_read = 1, reply_body = ?, replied_at = ?, "
-                 "draft_thread = NULL WHERE id = ?", (reply, now_iso(), email_id))
+                 "draft_thread = NULL, memory_pending = 1 WHERE id = ?", (reply, now_iso(), email_id))
+
+
+def memory_done(conn: sqlite3.Connection, email_id: int) -> None:
+    conn.execute("UPDATE emails SET memory_pending = 0 WHERE id = ?", (email_id,))
+
+
+def memory_pending_ids(conn: sqlite3.Connection) -> list[int]:
+    return [r[0] for r in conn.execute("SELECT id FROM emails WHERE memory_pending = 1 ORDER BY replied_at")]
+
+
+def deliver_followups(conn: sqlite3.Connection, trigger_email_id: int) -> int:
+    """Put this email's follow-ups in the inbox (once). Returns how many arrived."""
+    rows = conn.execute("SELECT * FROM followups WHERE trigger_email_id = ? AND delivered = 0",
+                        (trigger_email_id,)).fetchall()
+    for f in rows:
+        conn.execute("INSERT INTO emails (sender_name, sender_email, subject, body, received_at) "
+                     "VALUES (?, ?, ?, ?, ?)", (f["sender_name"], f["sender_email"], f["subject"], f["body"], now_iso()))
+        conn.execute("UPDATE followups SET delivered = 1 WHERE id = ?", (f["id"],))
+    return len(rows)
 
 
 def set_draft_thread(conn: sqlite3.Connection, email_id: int, thread: str | None) -> None:
@@ -173,11 +204,26 @@ def actions_for_email(conn: sqlite3.Connection, email_id: int) -> list[str]:
     return [r["summary"] for r in rows]
 
 
+def action_rows_for_email(conn: sqlite3.Connection, email_id: int) -> list[dict]:
+    rows = conn.execute("SELECT kind, order_number, summary, done_at FROM actions WHERE email_id = ? ORDER BY id",
+                        (email_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
     return any(r["name"] == column for r in conn.execute(f"PRAGMA table_info({table})"))
 
 
+def _beside(suffix: str) -> Path:
+    p = db_path()
+    return p.with_name(f"{p.stem}-{suffix}{p.suffix or '.db'}")
+
+
 def checkpoints_path() -> Path:
     """Where paused drafts are kept (LangGraph checkpointer), next to the main database."""
-    p = db_path()
-    return p.with_name(f"{p.stem}-drafts{p.suffix or '.db'}")
+    return _beside("drafts")
+
+
+def memory_path() -> Path:
+    """Where customer memory is kept (LangGraph store), next to the main database."""
+    return _beside("memory")

@@ -47,10 +47,10 @@ def view(values: dict | None) -> dict | None:
             "actions": cards}
 
 
-async def start(llm, checkpointer, email: dict, customer: dict | None) -> dict:
+async def start(llm, checkpointer, email: dict, customer: dict | None, store=None) -> dict:
     thread = f"email-{email['id']}-{uuid.uuid4().hex[:12]}"
     try:
-        values = await agent.start(llm, checkpointer, email, customer, thread)
+        values = await agent.start(llm, checkpointer, email, customer, thread, store)
     except Exception as e:  # noqa: BLE001 - every failure looks the same to the user
         raise DraftUnavailable(f"agent failed: {type(e).__name__}: {e}") from None
     result = view(values)
