@@ -2,7 +2,7 @@
 
     START -> recall -> agent            the customer's memory, read once (Phase 4)
              agent <-> tools            look things up, suggest actions (checked in code)
-             agent -> finish            the first draft (promises nothing)
+             agent -> finish            the first draft, its claims checked in code (app.claims)
              finish -> review           pause here (interrupt) while suggestions wait for a person
              review -> act              a person approved or dismissed one suggestion
              act -> rewrite -> review   approved and done: reword the draft to say so truthfully
@@ -25,6 +25,7 @@ takes a customer argument, so the model can't ask about, or act for, anybody els
 from __future__ import annotations
 
 import json
+import logging
 import operator
 import os
 import re
@@ -44,11 +45,14 @@ from langgraph.graph.message import add_messages  # noqa: E402
 from langgraph.types import Command, interrupt  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from app import actions, db, memory, usage  # noqa: E402
+from app import actions, claims, db, memory, usage  # noqa: E402
 from app.store import POLICY_TOPICS, CustomerScope, Lookup  # noqa: E402
+
+log = logging.getLogger("cartly.agent")
 
 FIRST_RUN_STEPS = 15   # graph steps for the first draft: recall, about six rounds of lookups, finish + review
 RESUME_STEPS = 8       # review -> act -> rewrite -> review fits easily
+MAX_FIX_PROBLEMS = 6
 SIGN_OFF_NAME = "Cartly Support"
 SIGN_OFF = f"Best wishes,\n{SIGN_OFF_NAME}"
 
@@ -57,7 +61,7 @@ Today is {today}. The email below is from {customer}.
 
 You have tools that look up this customer's own orders and payments, and Cartly's store policy. Before writing, look up whatever the reply depends on: their orders or a specific order, their payments, and the policy section for their request. The tools only ever show this customer's records.
 
-You also have suggest tools. You can't carry out anything yourself, but you can suggest an action to the Cartly team: refunding a duplicate charge, upgrading an order that hasn't shipped to Express, changing the delivery address of an order that hasn't shipped, sending a replacement for a wrong or damaged item, sending a prepaid return label (the first step when a customer wants to return something for a refund), or cancelling an order that hasn't shipped. After your lookups and before writing, call the matching suggest tool for each such action the customer asked for that the policy allows; suggest nothing else. If they gave alternatives ("if that's not possible, cancel"), suggest only the first one that is possible. A customer who wants to return a delivered item for a refund is asking for a return label: suggest the label (the refund follows once the item is back). A team member approves or dismisses each suggestion after you've written the reply.
+You also have suggest tools. You can't carry out anything yourself, but you can suggest an action to the Cartly team: refunding a duplicate charge, upgrading an order that hasn't shipped to Express when that gets it there by a date the customer says they need it, changing the delivery address of an order that hasn't shipped, sending a replacement for a wrong or damaged item, sending a prepaid return label (the first step when a customer wants to return something for a refund), or cancelling an order that hasn't shipped. After your lookups and before writing, call the matching suggest tool for each such action the customer asked for that the policy allows; suggest nothing else. If they gave alternatives ("if that's not possible, cancel"), suggest only the first one that is possible. A customer who wants to return a delivered item for a refund is asking for a return label: suggest the label (the refund follows once the item is back). A team member approves or dismisses each suggestion after you've written the reply.
 
 Rules for the reply:
 1. Format: "Hi <first name>," then at most three short paragraphs, then this sign-off on its own lines:
@@ -80,6 +84,14 @@ Cartly Support
 Write only the reply."""
 
 
+FIX_PROMPT = """You correct an email reply from Cartly Support before it is sent. A check against the store's records found the problems listed. Change only the sentences with those problems: remove the claim, or say "The Cartly team will review your request and get back to you."
+- Don't add any new fact, date, amount, promise or action.
+- Keep everything else, the "Hi <first name>," start and this sign-off:
+Best wishes,
+Cartly Support
+Write only the reply."""
+
+
 # --------------------------------------------------------------------------- tools (schemas only)
 
 class _NoArgs(BaseModel):
@@ -88,6 +100,11 @@ class _NoArgs(BaseModel):
 
 class _OrderArgs(BaseModel):
     order_number: str = Field(description="The order number, e.g. CLTQ67571")
+
+
+class _ExpressArgs(_OrderArgs):
+    needed_by: str = Field(description="The date the customer says they need it by, exactly as written in the "
+                                       "email, e.g. December 18. Only if the email names one.")
 
 
 class _PolicyArgs(BaseModel):
@@ -125,8 +142,8 @@ TOOL_SPECS = [
     _tool("lookup_policy", _PolicyArgs, "Read one section of Cartly's store policy."),
     _tool("suggest_refund", _RefundArgs, "Suggest refunding a duplicate payment (two identical completed payments "
                                          "for one order) to the team."),
-    _tool("suggest_express_upgrade", _OrderArgs, "Suggest upgrading an order that hasn't shipped to Express, "
-                                                 "free of charge, when it helps it arrive by a date the customer needs."),
+    _tool("suggest_express_upgrade", _ExpressArgs, "Suggest upgrading an order that hasn't shipped to Express, "
+                                                 "free of charge, when it helps it arrive by a date the customer names in the email."),
     _tool("suggest_address_change", _AddressArgs, "Suggest changing the delivery address of an order that hasn't "
                                                   "shipped, to the address the customer wrote in this email."),
     _tool("suggest_replacement", _ItemArgs, "Suggest sending a replacement for a wrong or damaged item, with a "
@@ -220,7 +237,6 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 # Some models put narrow/no-break spaces before numbers (order + U+202F + CLTQ67571) and
 # non-breaking hyphens; they look odd in the reply box and in customers' mail clients.
 _ODD_SPACES = str.maketrans({chr(0x202F): " ", chr(0x00A0): " ", chr(0x2007): " ", chr(0x2011): "-"})
-_MONEY_RE = re.compile(r"\$\d[\d,]*\.\d\d")
 
 
 def _text(content: Any) -> str:
@@ -259,6 +275,7 @@ class DraftState(TypedDict, total=False):
     sources: Annotated[list[str], operator.add]
     suggestions: list[dict]          # app.actions.Suggestion dicts, in the order they were made
     draft: str                       # the current reply text
+    warnings: list[str]              # claims in it the records don't back, in plain words
     finish_reason: str | None
     decision: dict | None            # {"id", "decision": "approve" | "dismiss", "draft"?: edited text}
     last_approved: str | None        # id of the suggestion just carried out (for rewrite)
@@ -271,6 +288,16 @@ def email_text(email: dict) -> str:
 def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer=None, store=None):
     model = llm.bind_tools(TOOL_SPECS)
     customer = scope.customer
+    # Subject and body: both are the customer's own words (dates and addresses are checked against them).
+    written_text = f"{email['subject']}\n{email['body']}"
+    written_on = datetime.fromisoformat(email["received_at"]).date()
+
+    def check_reply(state: DraftState, suggestions: list[dict]):
+        """A function that lists a reply's unbacked claims, against the records as they are now."""
+        context = "\n".join(_text(m.content) for m in state["messages"] if isinstance(m, HumanMessage))
+        with db.connect() as conn:
+            records = claims.records_for(conn, customer, datetime.now(timezone.utc).date(), context, suggestions)
+        return lambda text: claims.problems(text, records)
 
     async def recall(state: DraftState) -> dict:
         # The namespace comes from the customer fixed in code; the model can't pick another one.
@@ -290,7 +317,8 @@ def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer
             name, args = call["name"], call.get("args") or {}
             if name in SUGGEST_KINDS:
                 with db.connect() as conn:
-                    s = actions.check(conn, customer, email["body"], SUGGEST_KINDS[name], args, suggestions)
+                    s = actions.check(conn, customer, written_text, SUGGEST_KINDS[name], args, suggestions,
+                                      written=written_on)
                 if s is not None:
                     suggestions.append(s.to_dict())
                 content = SUGGESTED.format(card=s.card) if s else NOT_POSSIBLE
@@ -306,7 +334,7 @@ def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer
         last = state["messages"][-1]
         return "tools" if isinstance(last, AIMessage) and last.tool_calls else "finish"
 
-    def finish(state: DraftState) -> dict:
+    async def finish(state: DraftState) -> dict:
         last = state["messages"][-1]
         reason = (last.response_metadata or {}).get("finish_reason")
         text = polish(_text(last.content))
@@ -314,7 +342,20 @@ def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer
             raise DraftFailed("draft truncated")   # a reply cut off mid-sentence is worse than retrying
         if not text:
             raise DraftFailed("empty draft")
-        return {"draft": text, "finish_reason": reason}
+        check = check_reply(state, state.get("suggestions") or [])
+        found = check(text)
+        if found:      # one correction; what's still wrong after it is shown to the person
+            listed = "\n".join(f"- {p}" for p in found[:MAX_FIX_PROBLEMS])
+            try:
+                reply = await llm.ainvoke([SystemMessage(FIX_PROMPT),
+                                           HumanMessage(f"Problems:\n{listed}\n\nReply:\n{text}")])
+                fixed = polish(_text(reply.content))
+                cut = (reply.response_metadata or {}).get("finish_reason") == "length"
+                if fixed.startswith("Hi") and not cut and len(left := check(fixed)) < len(found):
+                    text, found = fixed, left
+            except Exception as e:  # noqa: BLE001 - keep the draft, with its warnings
+                log.warning("couldn't correct draft for email %s: %s: %s", email["id"], type(e).__name__, e)
+        return {"draft": text, "finish_reason": reason, "warnings": found}
 
     def review(state: DraftState) -> dict:
         pending = [s["id"] for s in state.get("suggestions") or [] if s["status"] == "pending"]
@@ -336,14 +377,14 @@ def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer
         if d.get("decision") == "approve":
             key = f"{config['configurable']['thread_id']}:{s['id']}"
             with db.connect() as conn:   # one transaction: checked again, then changed
-                result = actions.carry_out(conn, customer, email["body"], email["id"], s, key)
+                result = actions.carry_out(conn, customer, written_text, email["id"], s, key)
             if result is None:
                 s["status"] = "unavailable"
             else:
                 s["status"], (s["done"], s["fact"]) = "approved", result
         else:
             s["status"] = "dismissed"
-        return {"suggestions": suggestions, "draft": draft,
+        return {"suggestions": suggestions, "draft": draft, "warnings": check_reply(state, suggestions)(draft),
                 "last_approved": s["id"] if s["status"] == "approved" else None}
 
     def after_act(state: DraftState) -> str:
@@ -361,10 +402,14 @@ def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer
             truncated = (reply.response_metadata or {}).get("finish_reason") == "length"
         except Exception:  # noqa: BLE001 - the action is done either way; say so in code's words
             text, truncated = "", True
-        # The reply must carry the facts' amounts; otherwise code writes the sentence itself.
-        if truncated or not text.startswith("Hi") or any(m not in text for m in _MONEY_RE.findall(s["fact"])):
+        # The reply must say what was done, with the fact's amounts and dates, and claim nothing new
+        # that isn't so; otherwise code writes the sentence itself. Claims already in the draft are
+        # left alone here (the person may have typed them) and stay on screen as warnings.
+        check = check_reply(state, state["suggestions"])
+        if truncated or not text.startswith("Hi") or not claims.states(text, s["kind"], s["fact"]) \
+                or set(check(text)) - set(check(state["draft"])):
             text = with_fact(state["draft"], s["fact"])
-        return {"draft": text, "last_approved": None}
+        return {"draft": text, "last_approved": None, "warnings": check(text)}
 
     graph = StateGraph(DraftState)
     graph.add_node("recall", recall)

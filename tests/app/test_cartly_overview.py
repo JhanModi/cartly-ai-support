@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 import httpx
 import pytest
 
-from cartly_helpers import _admin, _find, _seed, _start, _stop
+from cartly_helpers import _admin, _find, _seed, _start, _stop, hannah_dates, hannah_express
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 MILLION = {"prompt_tokens": 1_000_000, "completion_tokens": 1_000_000}
@@ -56,8 +56,9 @@ def _settle(fake: str, quiet: float = 1.0, timeout: float = 30) -> int:
     raise AssertionError("the app kept calling the AI")
 
 
-DRAFT_H = ("Hi Hannah,\n\nThanks for letting us know about your trip. We can switch order CLTQ67571 to Express "
-           "shipping at no cost, so it arrives by Wednesday, Dec 16. We'll email you as soon as it's done." + SIGNED)
+EXPRESS_DAY = f"{hannah_dates()['express']:%b} {hannah_dates()['express'].day}"
+DRAFT_H = ("Hi Hannah,\n\nThanks for letting us know about your trip. Our policy offers free Express shipping on order "
+           "CLTQ67571 when it helps you meet a date. The Cartly team will review this and email you shortly." + SIGNED)
 DRAFT_S = ("Hi Sofia,\n\nI'm sorry about the duplicate charge on order CLTS31877. The Cartly team will review "
            "the two payments of $38.99 and get back to you shortly with an update." + SIGNED)
 DRAFT_A = ("Hi Aisha,\n\nI'm sorry you received a kettle instead of the walnut desk lamp from order CLTR20984. "
@@ -131,16 +132,16 @@ def test_edits_before_an_approval_are_not_absorbed_by_the_rewrite(app, fake):
 
 
 def test_light_edits_before_and_none_after_an_approval_are_light(app, fake):
-    rewritten = "Hi Hannah,\n\nWe've upgraded order CLTQ67571 to Express." + SIGNED
-    email = _approve_flow(app, fake, "CLTQ67571", "suggest_express_upgrade", {"order_number": "CLTQ67571"},
+    rewritten = f"Hi Hannah,\n\nWe've upgraded order CLTQ67571 to Express, arriving by {EXPRESS_DAY}." + SIGNED
+    email = _approve_flow(app, fake, "CLTQ67571", "suggest_express_upgrade", hannah_express(),
                           lambda t: t.replace("Best wishes", "Best wishes and safe travels"), rewritten)
     _send(app, email, rewritten)
     assert _overview(app)["today"]["drafts"]["counts"] == {"unchanged": 0, "light": 1, "heavy": 0}
 
 
 def test_edits_after_an_approval_are_measured_against_the_rewrite(app, fake):
-    rewritten = "Hi Hannah,\n\nWe've upgraded order CLTQ67571 to Express." + SIGNED
-    email = _approve_flow(app, fake, "CLTQ67571", "suggest_express_upgrade", {"order_number": "CLTQ67571"},
+    rewritten = f"Hi Hannah,\n\nWe've upgraded order CLTQ67571 to Express, arriving by {EXPRESS_DAY}." + SIGNED
+    email = _approve_flow(app, fake, "CLTQ67571", "suggest_express_upgrade", hannah_express(),
                           lambda t: t, rewritten)
     _send(app, email, "Hi Hannah, it's sorted and arrives Wednesday. Have a great trip!\n\nMaya")
     assert _overview(app)["today"]["drafts"]["counts"]["heavy"] == 1
@@ -260,10 +261,10 @@ def test_assumptions_change_staff_time_saved(app):
     o = _overview(app)
     used = o["week"]["value"]["replies_used"]
     assert o["settings"] == {"minutes_per_reply": 6.0, "hourly_cost": 25.0}
-    assert o["week"]["value"]["staff_saved"] == pytest.approx(used * 6 / 60 * 25)
+    assert o["week"]["value"]["staff_saved"] == pytest.approx(used * 6 / 60 * 25, abs=0.006)     # shown to the cent
     r = app.put("/api/overview/settings", json={"minutes_per_reply": 10, "hourly_cost": 40})
     assert r.status_code == 200
-    assert r.json()["week"]["value"]["staff_saved"] == pytest.approx(used * 10 / 60 * 40)
+    assert r.json()["week"]["value"]["staff_saved"] == pytest.approx(used * 10 / 60 * 40, abs=0.006)
     assert _overview(app)["settings"] == {"minutes_per_reply": 10.0, "hourly_cost": 40.0}    # saved
 
 

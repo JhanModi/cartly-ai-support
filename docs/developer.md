@@ -375,13 +375,18 @@ Phase 3, takes action, with approval: the agent can suggest an action (refund a 
 charge, free Express upgrade when it helps meet a date, address change, replacement with a
 return label, return label, cancellation). It never carries one out. `app/actions.py` checks
 every suggestion in code (the sender's own order, allowed by policy and status, not done
-before) and drops invalid ones silently. Valid ones appear under the draft as cards with
+before; one item is returned or replaced, never both; free Express only for a date named in the
+email) and drops invalid ones silently. Valid ones appear under the draft as cards with
 Approve and Dismiss. The draft pauses at a LangGraph `interrupt()`, saved by an SQLite
 checkpointer (`<db>-drafts.db`), so a paused draft survives a restart. Approving checks
 again, carries the action out once (idempotent by `proposal_key`), updates the customer card,
 and rewrites the reply to say what was done. Dismissing leaves the draft as it was. The Done
 tab lists the actions taken. Approve/Dismiss is `POST /api/emails/{id}/actions/{action_id}`
 with `{"decision": "approve" | "dismiss", "draft": "<current text>"}`.
+Before a draft is shown, `app/claims.py` checks what it claims against the records: actions
+described as done, firm promises, amounts, dates and delivery dates. Problems get one correction
+request; what's left appears under the draft as "Check this reply before sending" (`warnings` in the
+API). It matches patterns, so unusual wordings can slip through (F2.2).
 Plain-English explainer: [explainers/phase3.md](explainers/phase3.md).
 
 Phase 4, remembers customers: long-term memory per customer in LangGraph's SQLite store

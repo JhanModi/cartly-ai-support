@@ -29,11 +29,13 @@ AGREE_NEEDED = 15
 
 
 def _emails() -> list[dict]:
+    from datetime import datetime, timezone
+
     from app import db, seed
     seed.reset()
     with db.connect() as conn:
         emails = [dict(r) for r in conn.execute("SELECT * FROM emails ORDER BY received_at DESC")]
-    for i, (_, name, address, subject, body) in enumerate(seed.FOLLOWUPS):
+    for i, (_, name, address, subject, body) in enumerate(seed.followups(datetime.now(timezone.utc).date())):
         emails.append({"id": 1000 + i, "sender_name": name, "sender_email": address, "subject": subject,
                        "body": body, "received_at": db.now_iso()})
     return emails

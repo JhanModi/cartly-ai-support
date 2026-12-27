@@ -3,9 +3,10 @@
     uv run python -m app.seed
 
 All people, addresses, orders and cards are fictional. Times are relative to when the
-seed runs, so the inbox always looks current; the only fixed dates belong to Hannah's story
-(she needs her order by December 18; it ships December 11 once a back-ordered case is in, so
-Standard delivery is expected December 20 and Express would arrive December 16).
+seed runs, so the inbox always looks current. That includes the dates written out in Hannah's
+story (see `hannah_dates`): reset on December 4, she flies on December 18; her order ships
+December 11 once a back-ordered case is in, so Standard delivery is expected December 20 and
+Express would arrive December 16.
 
 Phase 4 adds customer memory (app/memory.py): a few past conversations and notes for Aisha,
 Hannah and Daniel, follow-up emails that arrive after Hannah's and Sofia's replies are sent,
@@ -49,17 +50,45 @@ FREE_STANDARD = ("Standard", 0)   # orders of $50 or more
 
 # --------------------------------------------------------------------------- customers + orders
 # Each order: number, placed (days ago), status, shipping, expected (days from now or a
-# fixed date), delivered (days ago), ship_to, note, items [(sku, qty, shipped_sku)],
+# date), delivered (days ago), ship_to, note, items [(sku, qty, shipped_sku)],
 # payments [(status, method, minutes after placing)].
 
+def hannah_dates(today: date) -> dict[str, date]:
+    """The dates in Hannah's story. Her order ships on the first Friday at least 5 days away, so the
+    weekdays never change: Express (3 business days) arrives on Wednesday, she flies on Friday, and
+    Standard would come on Sunday, too late."""
+    dispatch = today + timedelta(days=5)
+    dispatch += timedelta(days=(4 - dispatch.weekday()) % 7)
+    return {"restock": dispatch - timedelta(days=1), "dispatch": dispatch,
+            "flight": dispatch + timedelta(days=7), "standard": dispatch + timedelta(days=9)}
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 11 <= n <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def fill_dates(text: str, today: date) -> str:
+    """Write Hannah's flight date into an email: December 18, Dec 18 or 18th."""
+    d = hannah_dates(today)["flight"]
+    return (text.replace("{flight}", f"{d:%B} {d.day}").replace("{flight_short}", f"{d:%b} {d.day}")
+            .replace("{flight_day}", _ordinal(d.day)))
+
+
+def followups(today: date) -> list[tuple[str, ...]]:
+    """FOLLOWUPS with the dates written in."""
+    return [tuple(fill_dates(field, today) for field in f) for f in FOLLOWUPS]
+
+
 def _customers(today: date) -> list[dict]:
-    year = today.year
+    hannah = hannah_dates(today)
+    restock, dispatch = hannah["restock"], hannah["dispatch"]
     return [
         {"name": "Hannah Brooks", "email": "hannah.brooks@example.com", "joined_days": 400, "orders": [
             dict(number="CLTQ67571", placed=7, status="processing", ship=STANDARD,
-                 expected=date(year, 12, 20), dispatch=date(year, 12, 11),
+                 expected=hannah["standard"], dispatch=dispatch,
                  ship_to="88 Harbor View Road, Apt 12, Portland, OR 97201",
-                 note="Leather phone case is back-ordered until Dec 10; the order ships complete on Dec 11.",
+                 note=f"Leather phone case is back-ordered until {restock:%b} {restock.day}; "
+                      f"the order ships complete on {dispatch:%b} {dispatch.day}.",
                  items=[("PC-CLEAR", 1, None), ("PC-LEATHER", 1, None)],
                  payments=[("paid", "Visa ending 1188", 1)]),
         ]},
@@ -209,15 +238,16 @@ POLICIES = [
 
 # --------------------------------------------------------------------------- emails
 # (minutes ago, name, email, subject, body, read?, sent reply or None, reply minutes ago)
+# {flight}, {flight_short} and {flight_day} are filled in by `fill_dates`.
 
 EMAILS = [
     (18, "Hannah Brooks", "hannah.brooks@example.com",
-     "Phone cases for order CLTQ67571 – need them before Dec 18",
+     "Phone cases for order CLTQ67571 – need them before {flight_short}",
      "Hi Cartly team,\n\n"
      "I ordered 2 phone cases last week (order CLTQ67571) and the tracking page still says "
-     "\"preparing\". I'm flying out on December 18 and really need them before I leave – one of "
+     "\"preparing\". I'm flying out on {flight} and really need them before I leave – one of "
      "them is a gift for my sister.\n\n"
-     "Can you make sure they're delivered by Dec 18? If that's not possible, I'd rather cancel "
+     "Can you make sure they're delivered by {flight_short}? If that's not possible, I'd rather cancel "
      "and get a refund so I can buy something locally.\n\n"
      "Thanks so much,\nHannah", False, None, None),
     (26, "Kenji Watanabe", "kenji.watanabe@example.com",
@@ -325,10 +355,10 @@ EMAILS = [
 # Arrive once, a few seconds after the email with this subject is answered.
 
 FOLLOWUPS = [
-    ("Phone cases for order CLTQ67571 – need them before Dec 18", "Hannah Brooks", "hannah.brooks@example.com",
+    ("Phone cases for order CLTQ67571 – need them before {flight_short}", "Hannah Brooks", "hannah.brooks@example.com",
      "Re: Phone cases for order CLTQ67571",
      "Hi again,\n\n"
-     "Thank you! Just to be sure – will the phone cases really arrive before my flight on the 18th? "
+     "Thank you! Just to be sure – will the phone cases really arrive before my flight on the {flight_day}? "
      "I'd hate to leave without my sister's present.\n\n"
      "Hannah"),
     ("I was charged twice", "Sofia Martinez", "sofia.martinez@example.com",
@@ -514,10 +544,10 @@ def reset(path: Path | None = None) -> int:
             conn.execute(
                 "INSERT INTO emails (sender_name, sender_email, subject, body, received_at, status, is_read,"
                 " reply_body, replied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (name, email, subject, body, _iso(now - timedelta(minutes=ago)),
+                (name, email, fill_dates(subject, today), fill_dates(body, today), _iso(now - timedelta(minutes=ago)),
                  "done" if reply else "waiting", int(read), reply,
                  _iso(now - timedelta(minutes=reply_ago)) if reply else None))
-        for trigger, name, email, subject, body in FOLLOWUPS:
+        for trigger, name, email, subject, body in followups(today):
             tid = conn.execute("SELECT id FROM emails WHERE subject = ?", (trigger,)).fetchone()[0]
             conn.execute("INSERT INTO followups (trigger_email_id, sender_name, sender_email, subject, body)"
                          " VALUES (?, ?, ?, ?, ?)", (tid, name, email, subject, body))

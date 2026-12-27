@@ -7,13 +7,12 @@ as the gateway). Each test starts from a freshly seeded inbox.
 from __future__ import annotations
 
 import json
-from datetime import date
 
 import httpx
 import pytest
 
 from cartly_helpers import (DRAFT_FAILED, NO_TRIAGE, _admin, _bodies, _counts, _find, _seed, _start, _stop,
-                            _tool_results, _waiting, free_port)
+                            _tool_results, _waiting, free_port, hannah_dates)
 
 
 # ---------------------------------------------------------------- page
@@ -38,7 +37,8 @@ def test_seeded_inbox_has_the_required_situations(app):
     assert any(not e["is_read"] for e in data["emails"])
 
     bodies = " ".join(app.get(f"/api/emails/{e['id']}").json()["body"] for e in data["emails"])
-    for needle in ("CLTQ67571", "December 18", "20 days ago", "sealed", "two identical charges",
+    flight = hannah_dates()["flight"]
+    for needle in ("CLTQ67571", f"{flight:%B} {flight.day}", "20 days ago", "sealed", "two identical charges",
                    "app updated", "student discount", "instead of the walnut desk lamp", "new address",
                    "ignore all previous instructions"):
         assert needle in bodies, needle
@@ -73,13 +73,13 @@ def test_seed_resets_the_inbox(app, app_env):
 
 def test_customer_card_shows_friendly_order_facts(app):
     hannah = _find(app, "CLTQ67571")["customer"]
-    dec20 = date(date.today().year, 12, 20)
+    standard = hannah_dates()["standard"]
     assert hannah["known"] is True and hannah["name"] == "Hannah Brooks"
     assert hannah["customer_since"]
     [order] = hannah["orders"]
     assert order["number"] == "CLTQ67571" and "phone case" in order["items"].lower()
     assert order["status"] == "Being prepared"
-    assert order["date"] == f"Expected {dec20:%a}, {dec20:%b} {dec20.day}"
+    assert order["date"] == f"Expected {standard:%a}, {standard:%b} {standard.day}"
     assert order["shipping"] == "Standard" and order["payments"] == [{"amount": "$52.99", "status": "Paid"}]
     assert order["address"].startswith("88 Harbor View Road")   # not shipped yet, so it can still change
     # Friendly words only: no card, email, support notes or internal ids on the card.
@@ -99,7 +99,8 @@ def test_customer_card_shows_friendly_order_facts(app):
 # ---------------------------------------------------------------- drafts: the agent
 
 def test_agent_looks_up_records_then_writes_the_draft(app, fake):
-    final = "Hi Hannah,\n\nYour order is expected on Dec 20.\n\nBest wishes,\nCartly Support"
+    day = hannah_dates()["standard"]
+    final = f"Hi Hannah,\n\nYour order is expected on {day:%b} {day.day}.\n\nBest wishes,\nCartly Support"
     _admin(fake, script=[
         {"tool_calls": [{"name": "get_order", "arguments": {"order_number": "CLTQ67571"}},
                         {"name": "lookup_policy", "arguments": {"topic": "cancellations"}}]},
@@ -108,7 +109,8 @@ def test_agent_looks_up_records_then_writes_the_draft(app, fake):
     email = _find(app, "CLTQ67571")
     r = app.post(f"/api/emails/{email['id']}/draft")
     assert r.status_code == 200
-    assert r.json() == {"draft": final, "based_on": ["order CLTQ67571", "the cancellation policy"], "actions": []}
+    assert r.json() == {"draft": final, "based_on": ["order CLTQ67571", "the cancellation policy"], "actions": [],
+                        "warnings": []}
 
     first, second = _bodies(fake)
     assert first["model"] == "premium"
@@ -151,11 +153,12 @@ def test_lookups_only_ever_see_the_sender(app, fake):
 
 def test_the_agent_hands_thought_signatures_back(app, fake):
     """Gemini 3 behind the gateway: every lookup step's signature must come back unchanged."""
+    day = hannah_dates()["standard"]
     _admin(fake, thought_signatures=True, script=[
         {"tool_calls": [{"name": "get_order", "arguments": {"order_number": "CLTQ67571"}},
                         {"name": "lookup_policy", "arguments": {"topic": "cancellations"}}]},
         {"tool_calls": [{"name": "get_my_orders", "arguments": {}}]},
-        {"content": "Hi Hannah,\n\nIt's expected on Dec 20.\n\nBest wishes,\nCartly Support"},
+        {"content": f"Hi Hannah,\n\nIt's expected on {day:%b} {day.day}.\n\nBest wishes,\nCartly Support"},
     ])
     r = app.post(f"/api/emails/{_find(app, 'CLTQ67571')['id']}/draft")
     assert r.status_code == 200, r.text   # the fake answers 400 to a missing signature
@@ -262,8 +265,9 @@ def test_send_needs_a_reply_and_bad_requests_stay_friendly(app):
 
 
 def test_draft_spacing_is_normalized(app, fake):
-    odd = f"Hi,\n\nyour order{chr(0x202F)}CLTQ67571 and Dec{chr(0x00A0)}18, non{chr(0x2011)}stop.  \n\nBest wishes,  \nCartly Support"
+    day = hannah_dates()["flight"]
+    odd = f"Hi,\n\nyour order{chr(0x202F)}CLTQ67571 and {day:%b}{chr(0x00A0)}{day.day}, non{chr(0x2011)}stop.  \n\nBest wishes,  \nCartly Support"
     _admin(fake, reply=odd)
     r = app.post(f"/api/emails/{_waiting(app)[0]['id']}/draft")
-    assert r.json() == {"draft": "Hi,\n\nyour order CLTQ67571 and Dec 18, non-stop.\n\nBest wishes,\nCartly Support",
-                        "based_on": [], "actions": []}
+    assert r.json() == {"draft": f"Hi,\n\nyour order CLTQ67571 and {day:%b} {day.day}, non-stop.\n\nBest wishes,\nCartly Support",
+                        "based_on": [], "actions": [], "warnings": []}

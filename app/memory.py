@@ -34,6 +34,7 @@ from datetime import date, datetime, timezone
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app import db
+from app.dates import DATE_RES, DAY_ONLY_RE, WEEKDAYS, month_days
 from app.store import STATUS_LABEL, money, nice_date
 
 log = logging.getLogger("cartly.memory")
@@ -176,19 +177,6 @@ async def recall_block(memory: CustomerMemory, email_id: int | None) -> str:
 
 _ORDER_RE = re.compile(r"\bCLT[A-Z]\d{5}\b", re.IGNORECASE)
 _MONEY_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d\d)?")
-_MONTHS = {m: i for i, names in enumerate(
-    [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
-     ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"),
-     ("nov", "november"), ("dec", "december")], start=1) for m in names}
-_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
-_DATE_RES = [
-    re.compile(rf"\b({_MONTH})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE),   # Dec 18
-    re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH})\b", re.IGNORECASE),  # 18 December
-    re.compile(r"\b(\d{1,2})/(\d{1,2})\b"),                                         # 12/18
-]
-_DAY_ONLY_RE = re.compile(r"\b\d{1,2}(?:st|nd|rd|th)\b", re.IGNORECASE)       # "the 18th": can't be checked
-_WEEKDAYS = {"mon", "monday", "tue", "tues", "tuesday", "wed", "wednesday", "thu", "thur", "thurs", "thursday",
-             "fri", "friday", "sat", "saturday", "sun", "sunday"}
 LINKING = set("""a an the and or but of to for on by at in into with from now was were is are be been has have had
 it its this that these those their her his they them she he who which as after before also both one two not no
 yet still so then than customer customers order orders item items our we us your via per each same""".split())
@@ -205,17 +193,6 @@ def _stem(word: str) -> str:
         if word.endswith(suffix) and len(word) - len(suffix) >= 3:
             return word[:-len(suffix)]
     return word
-
-
-def _dates(text: str) -> set[tuple[int, int]]:
-    found = set()
-    for m in _DATE_RES[0].finditer(text):
-        found.add((_MONTHS[m.group(1).lower()], int(m.group(2))))
-    for m in _DATE_RES[1].finditer(text):
-        found.add((_MONTHS[m.group(2).lower()], int(m.group(1))))
-    for m in _DATE_RES[2].finditer(text):
-        found.add((int(m.group(1)), int(m.group(2))))
-    return found
 
 
 def _money(text: str) -> set[str]:
@@ -237,7 +214,7 @@ class Verified:
         self.text = text
         self.orders = {o.upper() for o in _ORDER_RE.findall(text)}
         self.money = _money(text)
-        self.dates = _dates(text)
+        self.dates = month_days(text)
         self.words = _words(text) | {_stem(w) for w in LINKING}
         self.cards = cards        # last digits of the customer's cards, as the records show them
 
@@ -245,18 +222,18 @@ class Verified:
         """Every detail must be in the records: ≥1 anchor, all anchors match, no unknown words."""
         orders = {o.upper() for o in _ORDER_RE.findall(note)}
         amounts = _money(note)
-        dates = _dates(note)
+        dates = month_days(note)
         rest = _ORDER_RE.sub(" ", note)
         rest = _MONEY_RE.sub(" ", rest)
-        for r in _DATE_RES:
+        for r in DATE_RES:
             rest = r.sub(" ", rest)
-        if _DAY_ONLY_RE.search(rest):      # "the 18th": a date we can't check
+        if DAY_ONLY_RE.search(rest):      # "the 18th": a date we can't check
             return False
         if not (orders or amounts or dates):
             return False
         if not (orders <= self.orders and amounts <= self.money and dates <= self.dates):
             return False
-        words = {w for w in re.findall(r"[a-z]+", rest.lower()) if w not in _WEEKDAYS}
+        words = {w for w in re.findall(r"[a-z]+", rest.lower()) if w not in WEEKDAYS}
         return all(_stem(w) in self.words for w in words)
 
     def has_payment_details(self, note: str) -> bool:

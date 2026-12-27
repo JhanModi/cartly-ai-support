@@ -5,7 +5,8 @@ suggestion goes through `check()` against the store records before a person sees
 
 - it must belong to the sender (the customer is fixed in code, as in Phase 2);
 - the policy and the order's state must allow it (not shipped yet, within 7 / 30 days, ...);
-- it must not be done already (no double refunds, no second label);
+- it must not be done already (no double refunds, no second label), and one item gets a return
+  or a replacement, never both;
 - amounts, items and dates come from the records, never from the model.
 
 A suggestion that fails any check is dropped; the screen never shows it. When a person
@@ -21,10 +22,11 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from app import db
+from app import db, dates
 from app.store import money, nice_date, paid_twins
 
 KINDS = ("refund", "express", "address", "replacement", "return_label", "cancel")
+ONE_REMEDY = ("replacement", "return_label")     # for one item: replace it, or take it back
 # Not an AI suggestion: created by code when a returned item is marked received (Phase 6).
 INTERNAL_KINDS = ("return_refund",)
 WRONG_OR_DAMAGED_DAYS = 7     # damaged_items policy
@@ -48,6 +50,7 @@ class Suggestion:
     fact: str | None = None             # what the reply should now say was done
     return_id: int | None = None        # return refunds (Phase 6): the received return
     amount_cents: int | None = None     # return refunds: the amount, from the records and policy
+    needed_by: str | None = None        # Express: the date (ISO) the customer named in the email
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -59,6 +62,7 @@ class _Ctx:
     customer: dict
     email_body: str
     today: date = field(default_factory=lambda: datetime.now(timezone.utc).date())
+    written: date | None = None         # the day the email was sent: what "Friday" is counted from
 
 
 def add_business_days(start: date, n: int) -> date:
@@ -149,16 +153,23 @@ def _check_express(ctx: _Ctx, args: dict) -> Suggestion | None:
     o = _order(ctx, args.get("order_number"))
     if o is None or o["status"] != "processing" or o["shipping_method"] == "Express" or not o["dispatch_by"]:
         return None
+    # Policy: free only to meet a date the customer needs. The date must be in their own email,
+    # Standard must miss it and Express must make it.
+    written = ctx.written or ctx.today
+    named = dates.upcoming(str(args.get("needed_by") or ""), written) & dates.upcoming(ctx.email_body, written)
+    if not named:
+        return None
+    needed = min(named)
     dispatch = max(date.fromisoformat(o["dispatch_by"]), ctx.today)
     new = add_business_days(dispatch, EXPRESS_BUSINESS_DAYS)
     old = date.fromisoformat(o["expected_delivery"]) if o["expected_delivery"] else None
-    if old is not None and new >= old:      # free only when it actually gets there sooner
+    if new > needed or (old is not None and old <= needed):
         return None
     instead = f" instead of {nice_date(old.isoformat())}" if old else ""
     return Suggestion(
-        id="", kind="express", order_number=o["number"],
+        id="", kind="express", order_number=o["number"], needed_by=needed.isoformat(),
         card=f"Upgrade order {o['number']} to Express, free of charge. It would arrive by "
-             f"{nice_date(new.isoformat())}{instead}.")
+             f"{nice_date(new.isoformat())}{instead}. The customer needs it by {nice_date(needed.isoformat())}.")
 
 
 def _check_address(ctx: _Ctx, args: dict) -> Suggestion | None:
@@ -181,8 +192,9 @@ def _check_replacement(ctx: _Ctx, args: dict) -> Suggestion | None:
     if age is None or age > WRONG_OR_DAMAGED_DAYS:
         return None
     item = _pick_item(ctx, o["number"], args.get("item"))
-    if item is None or _done_before(ctx, "replacement", o["number"], item["sku"]):
-        return None
+    if item is None or _done_before(ctx, "replacement", o["number"], item["sku"]) \
+            or _done_before(ctx, "return_label", o["number"], item["sku"]):
+        return None                         # already replaced, or going back for a refund
     if item["shipped_sku"]:
         label = f", plus a prepaid return label for the {item['shipped_name'].lower()} that arrived instead"
     elif item["unit_price_cents"] >= NO_RETURN_UNDER_CENTS:
@@ -257,8 +269,9 @@ def _check_return_refund(ctx: _Ctx, args: dict) -> Suggestion | None:
     item = ctx.conn.execute("SELECT i.qty, i.unit_price_cents, p.name FROM order_items i JOIN products p "
                             "ON p.sku = i.sku WHERE i.order_number = ? AND i.sku = ?",
                             (ret["order_number"], ret["item_sku"])).fetchone()
-    if o is None or item is None or _done_before(ctx, "return_refund", o["number"], ret["item_sku"]):
-        return None                                         # never twice for the same returned item
+    if o is None or item is None or _done_before(ctx, "return_refund", o["number"], ret["item_sku"]) \
+            or _done_before(ctx, "replacement", o["number"], ret["item_sku"]):
+        return None                                         # never twice, nor on top of a replacement
     rule = refund_rule(ctx.conn, ret["condition"])
     if rule is None:
         return None
@@ -289,14 +302,18 @@ _CHECKS = {"refund": _check_refund, "express": _check_express, "address": _check
 
 
 def check(conn: sqlite3.Connection, customer: dict | None, email_body: str, kind: str, args: dict,
-          existing: list[dict] = ()) -> Suggestion | None:
-    """A checked suggestion, or None (drop it). One suggestion per kind and order per draft."""
+          existing: list[dict] = (), written: date | None = None) -> Suggestion | None:
+    """A checked suggestion, or None (drop it). One suggestion per kind and order per draft, and a
+    return label or a replacement for an item, not both."""
     if customer is None or kind not in _CHECKS or kind in INTERNAL_KINDS:
         return None
-    s = _CHECKS[kind](_Ctx(conn, customer, email_body), args or {})
+    s = _CHECKS[kind](_Ctx(conn, customer, email_body, written=written), args or {})
     if s is None:
         return None
     if any(e["kind"] == s.kind and e["order_number"] == s.order_number for e in existing):
+        return None
+    if s.kind in ONE_REMEDY and any(e["kind"] in ONE_REMEDY and (e["order_number"], e["item_sku"]) ==
+                                    (s.order_number, s.item_sku) for e in existing):
         return None
     s.id = f"s{len(existing) + 1}"
     return s
@@ -328,9 +345,11 @@ def carry_out(conn: sqlite3.Connection, customer: dict, email_body: str, email_i
     s = Suggestion(**suggestion)
     if prior is not None:                       # already carried out (e.g. resumed after a crash)
         return prior["summary"], _fact(conn, customer, s)
-    ctx = _Ctx(conn, customer, email_body)
+    sent = conn.execute("SELECT received_at FROM emails WHERE id = ?", (email_id,)).fetchone()
+    ctx = _Ctx(conn, customer, email_body,
+               written=datetime.fromisoformat(sent[0]).date() if sent else None)
     args = {"payment_id": s.payment_id, "order_number": s.order_number, "new_address": s.new_address,
-            "item": s.item_sku, "return_id": s.return_id}
+            "item": s.item_sku, "return_id": s.return_id, "needed_by": s.needed_by}
     fresh = _CHECKS[s.kind](ctx, args)          # check again: things may have changed since
     if fresh is None:
         return None

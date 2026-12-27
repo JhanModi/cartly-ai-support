@@ -1,7 +1,8 @@
 # Demo script: three minutes
 
 A walkthrough for a screen recording. Start from a fresh demo (`docker compose down -v`, then
-`docker compose up`) and wait about two minutes, until every email in the inbox has its team tag.
+`docker compose up`; Hannah's Express upgrade is only on offer for about nine days after a
+reset) and wait about two minutes, until every email in the inbox has its team tag.
 Open http://localhost:8001 in a wide window.
 
 Timings are rough; aim for about 3 minutes in total.
@@ -9,7 +10,7 @@ Timings are rough; aim for about 3 minutes in total.
 | # | Time | What to click | What to say |
 |---|---|---|---|
 | 1 | 0:00 | Stay on the **Inbox**. Point at the tags and one-line summaries. | "This is Cartly Support, an AI-assisted inbox for an online store. Every email was sorted on arrival by a team of AI agents: Billing, Shipping or Returns, flagged urgent with a reason, and summarised in one line." |
-| 2 | 0:20 | Open **Hannah Brooks**, "Phone cases for order CLTQ67571 – need them before Dec 18". Point at the customer's order on the right, then the draft and its **Based on** line. | "The AI drafted a reply by looking up the store's records, but only Hannah's. The customer is fixed in code from the sender's address, so no wording in an email can make it read anyone else's orders. This line says exactly what the draft was based on." |
+| 2 | 0:20 | Open **Hannah Brooks**, "Phone cases for order CLTQ67571 – need them before …" (her flight, about two weeks after the reset). Point at the customer's order on the right, then the draft and its **Based on** line. | "The AI drafted a reply by looking up the store's records, but only Hannah's. The customer is fixed in code from the sender's address, so no wording in an email can make it read anyone else's orders. This line says exactly what the draft was based on." |
 | 3 | 0:45 | Open **Sofia Martinez**, "I was charged twice". Point at the suggested refund card, then click **Approve**. | "The AI can't move money. It can only suggest. Code checked this against the payments: there really are two identical charges. A person decides." |
 | 4 | 1:05 | Point at the confirmation and the rewritten reply, then click **Send**. | "The refund was made exactly once, to her original card, and the reply was rewritten to say so truthfully. Clicking twice wouldn't refund twice." |
 | 5 | 1:20 | Wait a few seconds for Sofia's follow-up, "Re: I was charged twice", and open it. Point at **What we know** on the customer card. | "Sofia wrote back. Cartly remembers her: it wrote down what happened, and the refund is a fact because it matches the records." |

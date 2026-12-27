@@ -7,11 +7,12 @@ order's payment is 4).
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 
 import httpx
+import pytest
 
-from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, free_port
+from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, free_port, hannah_dates, hannah_express
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 
@@ -29,14 +30,6 @@ def _decide(app, email: dict, action_id: str, decision: str, draft: str = "") ->
 
 def _order(card: dict, number: str) -> dict:
     return next(o for o in card["orders"] if o["number"] == number)
-
-
-def _business_days(start: date, n: int) -> date:
-    d = start
-    while n:
-        d += timedelta(days=1)
-        n -= d.weekday() < 5
-    return d
 
 
 def _nice(d: date) -> str:
@@ -83,14 +76,14 @@ def test_victor_gets_no_actions(app, fake):
 
 def test_express_upgrade_is_free_and_only_when_it_helps(app, fake):
     _admin(fake, script=[
-        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": {"order_number": "CLTQ67571"}}]},
+        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": hannah_express()}]},
         {"content": "Hi Hannah,\n\nThe Cartly team will review your request." + SIGNED},
     ])
     _, draft = _draft(app, "CLTQ67571")
-    dec20, new = date(date.today().year, 12, 20), _business_days(
-        max(date(date.today().year, 12, 11), datetime.now(timezone.utc).date()), 3)
+    dates = hannah_dates()
     [card] = draft["actions"]
-    assert "free of charge" in card["text"] and _nice(new) in card["text"] and _nice(dec20) in card["text"]
+    assert "free of charge" in card["text"] and _nice(dates["express"]) in card["text"]
+    assert _nice(dates["standard"]) in card["text"]
 
 
 # ---------------------------------------------------------------- approve / dismiss
@@ -141,7 +134,7 @@ def test_a_rewrite_without_the_facts_falls_back_to_code_words(app, fake):
 def test_dismiss_changes_nothing(app, fake):
     first = "Hi Hannah,\n\nThe Cartly team will review your request." + SIGNED
     _admin(fake, script=[
-        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": {"order_number": "CLTQ67571"}}]},
+        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": hannah_express()}]},
         {"content": first},
     ])
     email, _ = _draft(app, "CLTQ67571")
@@ -155,7 +148,7 @@ def test_dismiss_changes_nothing(app, fake):
 
 def test_each_action_kind_updates_the_records(app, fake):
     cases = [
-        ("CLTQ67571", "suggest_express_upgrade", {"order_number": "CLTQ67571"}),
+        ("CLTQ67571", "suggest_express_upgrade", hannah_express()),
         ("new address", "suggest_address_change",
          {"order_number": "CLTP44102", "new_address": "27 Linden Court, Apt 4B, Springfield, MA 01105"}),
         ("CLTR20984", "suggest_replacement", {"order_number": "CLTR20984"}),
@@ -173,8 +166,7 @@ def test_each_action_kind_updates_the_records(app, fake):
         cards[needle] = r.json()["customer"]
 
     hannah = _order(cards["CLTQ67571"], "CLTQ67571")
-    new = _business_days(max(date(date.today().year, 12, 11), datetime.now(timezone.utc).date()), 3)
-    assert hannah["shipping"] == "Express" and hannah["date"] == f"Expected {_nice(new)}"
+    assert hannah["shipping"] == "Express" and hannah["date"] == f"Expected {_nice(hannah_dates()["express"])}"
     assert _order(cards["new address"], "CLTP44102")["address"] == "27 Linden Court, Apt 4B, Springfield, MA 01105"
     aisha = cards["CLTR20984"]["orders"]
     assert aisha[0]["notes"] == ["Replacement for order CLTR20984"] and "lamp" in aisha[0]["items"].lower()
@@ -225,7 +217,7 @@ def test_a_paused_draft_survives_a_restart(fake, tmp_path):
     env = {**NO_TRIAGE, "CARTLY_DB": str(tmp_path / "cartly.db"), "CARTLY_GATEWAY_URL": f"{fake}/v1",
            "CARTLY_DRAFT_TIMEOUT_S": "5"}
     _admin(fake, script=[
-        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": {"order_number": "CLTQ67571"}}]},
+        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": hannah_express()}]},
         {"content": "Hi Hannah,\n\nThe Cartly team will review your request." + SIGNED},
         {"content": "Hi Hannah,\n\nWe've upgraded your order to Express, free of charge." + SIGNED},
     ])
@@ -274,3 +266,71 @@ def test_unreachable_ai_after_approval_still_reports_the_action(fake, tmp_path):
             assert "We have refunded the duplicate charge of $38.99" in r.json()["draft"]
     finally:
         _stop(proc)
+
+
+# ---------------------------------------------------------------- one item: a refund or a replacement, never both
+
+@pytest.mark.parametrize("first, second", [("suggest_return_label", "suggest_replacement"),
+                                           ("suggest_replacement", "suggest_return_label")])
+def test_an_item_is_returned_or_replaced_never_both(app, fake, first, second):
+    args = {"order_number": "CLTB77310"}
+    _admin(fake, script=[
+        {"tool_calls": [{"name": first, "arguments": args}, {"name": second, "arguments": args}]},
+        {"content": "Hi Tom,\n\nThe Cartly team will review your request." + SIGNED},
+        {"content": "Hi Tom,\n\nDone." + SIGNED},
+        # Asking again after the first was carried out doesn't help either.
+        {"tool_calls": [{"name": second, "arguments": args}]},
+        {"content": "Hi Tom,\n\nThe Cartly team will review your request." + SIGNED},
+    ])
+    email, draft = _draft(app, "four ceramic mugs")
+    assert len(draft["actions"]) == 1
+    assert _decide(app, email, "s1", "approve").json()["actions"][0]["status"] == "approved"
+    assert _draft(app, "four ceramic mugs")[1]["actions"] == []
+
+
+# ---------------------------------------------------------------- free Express needs a date
+
+@pytest.mark.parametrize("needle, args", [
+    ("new address", {"order_number": "CLTP44102"}),                                  # no date at all
+    ("new address", {"order_number": "CLTP44102", "needed_by": "tomorrow"}),         # not in the email
+    ("CLTQ67571", {"order_number": "CLTQ67571"}),                                    # the AI didn't name it
+])
+def test_express_is_only_free_for_a_date_the_customer_named(app, fake, needle, args):
+    _admin(fake, script=[{"tool_calls": [{"name": "suggest_express_upgrade", "arguments": args}]},
+                         {"content": "Hi,\n\nThe Cartly team will review your request." + SIGNED}])
+    assert _draft(app, needle)[1]["actions"] == []
+
+
+# ---------------------------------------------------------------- claims the records don't back
+
+FALSE = "Hi Daniel,\n\nWe've refunded you $500.00 in full." + SIGNED
+
+
+def test_a_false_claim_is_corrected_once_before_anyone_sees_it(app, fake):
+    good = "Hi Daniel,\n\nThe Cartly team will review your request and get back to you." + SIGNED
+    _admin(fake, script=[{"content": FALSE}, {"content": good}])
+    _, draft = _draft(app, "sealed")
+    assert draft["draft"] == good and draft["warnings"] == []
+    asked = _bodies(fake)[-1]["messages"][-1]["content"]
+    assert "It says a refund has been made" in asked and "$500.00" in asked
+
+
+def test_a_false_claim_that_stays_is_shown_as_a_warning(app, fake):
+    _admin(fake, script=[{"content": FALSE}, {"content": FALSE}])
+    email, draft = _draft(app, "sealed")
+    assert draft["draft"] == FALSE and len(_bodies(fake)) == 2                  # one correction, no loop
+    assert draft["warnings"] == ["It says a refund has been made, but our records don't show it.",
+                                 "$500.00 isn't in this customer's records or our policy."]
+    assert app.get(f"/api/emails/{email['id']}").json()["draft"]["warnings"] == draft["warnings"]
+
+
+def test_a_rewrite_with_the_wrong_date_falls_back_to_code_words(app, fake):
+    _admin(fake, script=[
+        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": hannah_express()}]},
+        {"content": "Hi Hannah,\n\nThe Cartly team will review your request." + SIGNED},
+        {"content": "Hi Hannah,\n\nWe've upgraded you to Express, so it will arrive tomorrow." + SIGNED},
+    ])
+    email, _ = _draft(app, "CLTQ67571")
+    data = _decide(app, email, "s1", "approve").json()
+    assert "tomorrow" not in data["draft"] and data["warnings"] == []
+    assert f"expected to arrive by {_nice(hannah_dates()['express'])}" in data["draft"]

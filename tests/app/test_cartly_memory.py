@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, _waiting
+from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, _waiting, hannah_dates, hannah_express
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 MEMORY_TOOLS = {"get_my_orders", "get_order", "get_payments", "lookup_policy", "suggest_refund",
@@ -46,14 +46,6 @@ def _user_message(body: dict) -> str:
 
 def _extraction(outcome: str, notes: list[dict]) -> dict:
     return {"content": json.dumps({"outcome": outcome, "notes": notes})}
-
-
-def _business_days(start: date, n: int) -> date:
-    d = start
-    while n:
-        d += timedelta(days=1)
-        n -= d.weekday() < 5
-    return d
 
 
 # ---------------------------------------------------------------- reading
@@ -97,16 +89,16 @@ def test_the_customer_card_shows_notes_and_previous_conversations(app):
 # ---------------------------------------------------------------- writing
 
 def test_send_stores_facts_from_records_and_claims_as_customer_says(app, fake):
-    today = datetime.now(timezone.utc).date()
-    new = _business_days(max(date(today.year, 12, 11), today), 3)
+    new, fly = hannah_dates()["express"], hannah_dates()["flight"]
+    flight_day = f"{fly:%b} {fly.day}"
     long_note = "Wants to know " + "whether the cases will really make it in time " * 4
     _admin(fake, script=[
-        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": {"order_number": "CLTQ67571"}}]},
-        {"content": "Hi Hannah,\n\nYou fly out on December 18. The Cartly team will review your request." + SIGNED},
-        {"content": f"Hi Hannah,\n\nYou fly out on Dec 18, and we've upgraded order CLTQ67571 to Express, "
+        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": hannah_express()}]},
+        {"content": f"Hi Hannah,\n\nYou fly out on {fly:%B} {fly.day}. The Cartly team will review your request." + SIGNED},
+        {"content": f"Hi Hannah,\n\nYou fly out on {flight_day}, and we've upgraded order CLTQ67571 to Express, "
                     f"free of charge: it now arrives by {new:%b} {new.day}." + SIGNED},
         _extraction("Upgraded to Express", [
-            {"text": "Flying out on Dec 18 and needs the cases before then", "about": "records"},
+            {"text": f"Flying out on {flight_day} and needs the cases before then", "about": "records"},
             {"text": f"Order CLTQ67571 upgraded to Express, now expected {new:%b} {new.day}", "about": "records"},
             {"text": "One case is a gift for her sister", "about": "customer"},
             {"text": "Card 4111 1111 1111 1111 used for this order", "about": "records"},
@@ -122,7 +114,7 @@ def test_send_stores_facts_from_records_and_claims_as_customer_says(app, fake):
     express = f"Order CLTQ67571: upgraded to Express, free of charge (now expected {new:%a}, {new:%b} {new.day})"
     assert notes[express]["kind"] == "fact" and notes[express]["source"].startswith("from an action approved")
     # The flight date is in our reply, but not in the records: it stays the customer's claim.
-    flight = notes["Customer says: Flying out on Dec 18 and needs the cases before then"]
+    flight = notes[f"Customer says: Flying out on {flight_day} and needs the cases before then"]
     assert flight["kind"] == "claim" and flight["source"].startswith("from the ")
     assert notes["Customer says: One case is a gift for her sister"]["kind"] == "claim"
     assert not any("4111" in t for t in notes)                               # payment details never stored
@@ -138,7 +130,7 @@ def test_send_stores_facts_from_records_and_claims_as_customer_says(app, fake):
     app.post(f"/api/emails/{follow['id']}/draft")
     text = _user_message(_bodies(fake)[seen])
     memory_block = text.split("</customer_memory>")[0]
-    assert express in memory_block and "Customer says: Flying out on Dec 18" in memory_block
+    assert express in memory_block and f"Customer says: Flying out on {flight_day}" in memory_block
     assert "Phone cases for order CLTQ67571" in memory_block               # previous conversations
     assert app.get("/api/summary").json()["waiting"] == 11                  # the follow-up came once
     time.sleep(0.5)
