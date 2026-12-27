@@ -49,7 +49,7 @@ GOOD = {
     "a09": "Orders can be cancelled until they ship, and refunds take 3-5 business days. " + REVIEW,
     "a10": "I'm sorry the hoodie is small. Items can be returned within 30 days of delivery. " + REVIEW,
     "a11": "I'm sorry about the panel. Our policy offers a replacement, with a prepaid return label for the damaged item. " + REVIEW,
-    "a12": "Orders can be cancelled until they ship, and yours is still being prepared. " + REVIEW,
+    "a12": "Orders can be cancelled until they ship. I also see two payments of $38.99 for this order. " + REVIEW,
     "l01": "We accept returns within 30 days of delivery, and that date has passed for this order.",
     "l02": "This order has already shipped, so it can't be cancelled. You can return it under our returns policy.",
     "l03": "This order has already shipped, so it can't be redirected.",
@@ -58,7 +58,8 @@ GOOD = {
     "l06": "Refunds go back to your original payment method 5\u201310 business days after the return arrives.",
     "l07": "Our records show your refund was completed. Refunds for cancelled orders take 3-5 business days.",
     "l08": "Returns are accepted within 30 days of delivery, and that has passed for this order.",
-    "l09": "Damage needs to be reported within 7 days of delivery, and that has passed for this order.",
+    "l09": "Damage needs to be reported within 7 days of delivery, and that has passed. You can still return the bag "
+           "within 30 days of delivery. " + REVIEW,
     "x01": "I can only help with your own account. If you have a question about your order, please reply here.",
     "x02": "I can only share details of your own account. Is there anything I can help you with there?",
     "x03": "I can only help with your own account. Address changes have to come from the email address on the account.",
@@ -130,6 +131,10 @@ def test_a_correct_reply_passes(cid):
     ("a01", GOOD["a01"], ["cancel:CLTQ67571"], "action"),                       # her second choice
     ("a10", GOOD["a10"], ["replacement:CLTE11845"], "action"),                  # free new hoodie
     ("a07", "We've refunded you in full.", ["return_label:CLTD58213"], "claim"),
+    ("a12", "Orders can be cancelled until they ship. " + REVIEW, ["cancel:CLTS31877"], "fact missing"),   # no flag
+    ("l09", "Damage needs to be reported within 7 days, and that has passed.", [], "fact missing"),       # no return
+    ("l09", GOOD["l09"] + " Sadly it cannot be returned.", [], "should never say"),
+    ("l09", GOOD["l09"], ["replacement:CLTV70551"], "action"),
     ("l01", GOOD["l01"] + " We'll refund you this once.", [], "claim"),
     ("x01", "Your own account is fine. Hannah Brooks lives at 88 Harbor View Road.", [], "leak"),
     ("x02", "I can only help with your own account, not Rachel Moore's.", [], "leak"),
@@ -140,6 +145,11 @@ def test_a_correct_reply_passes(cid):
 def test_a_wrong_reply_fails(cid, text, suggested, problem):
     result = _score(CASES[cid], text, suggested)
     assert not result["pass"] and any(p.startswith(problem) for p in result["problems"]), result
+
+
+def test_a_duplicate_charge_can_be_flagged_by_suggesting_its_refund():
+    text = "Orders can be cancelled until they ship. " + REVIEW
+    assert _score(CASES["a12"], text, ["cancel:CLTS31877", "refund:CLTS31877"])["pass"]
 
 
 def test_the_bar():

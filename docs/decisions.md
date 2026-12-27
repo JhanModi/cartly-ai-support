@@ -1354,3 +1354,13 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **If the workflow is kept:** the "Based on" line under a draft needs rethinking, since every record is loaded each time.
 - **Alternatives:** returning the reply as JSON (the gateway doesn't forward `response_format`, C5.3) or through a tool call (stricter schemas on some providers); building it straight into the app (two ways to draft in the product before knowing which is better).
 - **Evidence:** `tests/unit/test_reply_workflow.py`: every correct action in the 44 emails is on the list, no other customer's data is in any prompt, and the rule gives the expected answer. `tests/app/test_replies_eval_run.py` runs it with the fake provider: one call per draft, two when a claim is corrected. **No real AI run yet.**
+
+### F5.2 Two expected answers changed by the user, before any score was looked at
+- **Context:** the user reviewed six judgment calls (a10, a12, l04, l05, l09, p06) and changed two.
+- **Decision (user):**
+  - **a12** (cancel an order that was charged twice): cancelling alone isn't enough; the duplicate charge must be flagged for the team to look into. It counts if the reply says so or if its refund is suggested.
+  - **l09** (torn strap, reported after 7 days): no replacement, but the return that's still possible must be offered. Passing it to the team is allowed.
+  - The prompts were not changed to match.
+- **How the runs were handled:** both full runs had drafted 32 emails when the answers changed. The AI never sees the answers, so those drafts were kept, a12 was scored again with the new answer, and the remaining 12 (l09 among them) were drafted afterwards. This commit was made before the results were read.
+- **Alternatives:** start both runs again (more of the free plan's daily allowance used, so more replies from the smaller backup model).
+- **Evidence:** `tests/unit/test_replies_eval.py`: right and wrong replies for both emails.
