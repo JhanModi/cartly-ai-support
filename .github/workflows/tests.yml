@@ -1,0 +1,61 @@
+# Runs on every pull request and on main. No keys, no real AI: tests use the fake provider, and
+# the live tests skip themselves (they need LIVE=1).
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.12.23"   # same as the Dockerfile
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: pipx install "uv==${{ env.UV_VERSION }}"
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Run the tests
+        run: uv run --no-sync pytest
+
+  docker:
+    name: Docker starts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and start both services
+        run: docker compose up --build --detach --wait --wait-timeout 180
+      - name: The inbox opens, on this computer only
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:8001/api/summary
+          for service in gateway:8000 cartly:8001; do
+            address=$(docker compose port "${service%%:*}" "${service##*:}")
+            echo "$service is published on $address"
+            [ "$address" = "127.0.0.1:${service##*:}" ]
+          done
+      - name: Logs
+        if: failure()
+        run: docker compose logs

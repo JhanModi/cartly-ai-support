@@ -1309,3 +1309,15 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Decision:** `suggest_express_upgrade` takes `needed_by`. Code requires that date to be in the customer's own email ("December 18", "the 18th", "Friday", "Christmas"), Standard to miss it and Express to make it. The card shows the date. Checked again at approval, counted from the day the email was sent. Drafts paused before this change need a Regenerate.
 - **Alternatives:** trusting the AI's date (it could invent one); taking any date in the email without asking the AI (an order date would count).
 - **Evidence:** `test_express_is_only_free_for_a_date_the_customer_named`; `test_dates_a_customer_might_write`.
+
+### F3.1 Tests run on GitHub
+- **Context:** tests only ran when someone remembered to; pull requests showed no checks.
+- **Decision:** `.github/workflows/tests.yml` runs the full suite on Linux and Windows (both must work) for every pull request and push to `main`, plus a job that builds and starts the Docker setup. No secrets, read-only token, the one action pinned to a commit, uv pinned to the Dockerfile's version and `uv sync --locked`.
+- **Alternatives:** Linux only (Windows is the main development machine); live tests with keys in GitHub (cost, quotas, and keys exposed to a public repository's workflows).
+- **Evidence:** the checks on the pull request that adds it.
+
+### F3.2 Docker ports open to this computer only
+- **Context:** `"8001:8001"` publishes on every network interface. With no login, anyone on the same network could read the inbox, approve refunds or use the AI keys' quota through the gateway.
+- **Decision:** publish both ports on `127.0.0.1`. `start.bat` already did.
+- **Alternatives:** adding a login (needed before real use, too much for a local demo).
+- **Evidence:** the Docker job checks both published addresses.
