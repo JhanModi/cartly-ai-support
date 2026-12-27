@@ -1272,3 +1272,18 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - The phase 7 changes were scanned the same way when staged, before this commit.
 - **Alternatives:** our detector alone (75% recall on unseen data); rewriting history to drop the eval fixtures (they're fakes, and the PII eval needs them).
 - **Evidence:** the scan output above. The scan script is a one-off, kept out of the repository.
+
+## Cartly Support, fixes after phase 7
+
+### F1.1 Hannah's dates move with the demo reset
+- **Context:** Hannah's order and emails used fixed December dates (C2.3). From about December 16, Express could no longer beat her December 20 delivery, so the app correctly stopped offering the upgrade, the demo lost that scene and six app tests failed. Resetting didn't help.
+- **Decision:**
+  - `seed.hannah_dates(today)`: her order ships on the first Friday at least 5 days after the reset; back-ordered case in the day before, Express the next Wednesday, flight that Friday, Standard on Sunday. The weekdays and gaps are those of the original story, and a reset on December 4, 2026 gives exactly the original dates.
+  - The email subject, body and follow-up carry `{flight}` placeholders that the seed fills in, so the emails and the records can't disagree.
+  - A database that isn't reset still ages: the upgrade is offered for at least 9 days after a reset. The demo script says so.
+- **Alternatives:** plain day offsets (dispatch or Express arrival could land on odd weekdays, and the gaps would vary); freezing the app's clock for the demo (every other date on screen would be wrong); resetting old demo data automatically (would delete what the user did in the app).
+- **Evidence:** `tests/unit/test_seed_dates.py` checks every reset day of two years, up to four days after each reset; the app tests now work out the dates from today.
+
+### F1.2 Staff savings are compared to the cent
+- **Context:** `test_assumptions_change_staff_time_saved` compared the app's rounded $566.67 with 566.6667 under a tighter tolerance than a cent, so it passed or failed depending on the day's reply count.
+- **Decision:** the test allows for rounding to the cent. The app is unchanged.

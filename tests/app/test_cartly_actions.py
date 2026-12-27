@@ -7,11 +7,11 @@ order's payment is 4).
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 
 import httpx
 
-from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, free_port
+from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, free_port, hannah_dates
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 
@@ -29,14 +29,6 @@ def _decide(app, email: dict, action_id: str, decision: str, draft: str = "") ->
 
 def _order(card: dict, number: str) -> dict:
     return next(o for o in card["orders"] if o["number"] == number)
-
-
-def _business_days(start: date, n: int) -> date:
-    d = start
-    while n:
-        d += timedelta(days=1)
-        n -= d.weekday() < 5
-    return d
 
 
 def _nice(d: date) -> str:
@@ -87,10 +79,10 @@ def test_express_upgrade_is_free_and_only_when_it_helps(app, fake):
         {"content": "Hi Hannah,\n\nThe Cartly team will review your request." + SIGNED},
     ])
     _, draft = _draft(app, "CLTQ67571")
-    dec20, new = date(date.today().year, 12, 20), _business_days(
-        max(date(date.today().year, 12, 11), datetime.now(timezone.utc).date()), 3)
+    dates = hannah_dates()
     [card] = draft["actions"]
-    assert "free of charge" in card["text"] and _nice(new) in card["text"] and _nice(dec20) in card["text"]
+    assert "free of charge" in card["text"] and _nice(dates["express"]) in card["text"]
+    assert _nice(dates["standard"]) in card["text"]
 
 
 # ---------------------------------------------------------------- approve / dismiss
@@ -173,8 +165,7 @@ def test_each_action_kind_updates_the_records(app, fake):
         cards[needle] = r.json()["customer"]
 
     hannah = _order(cards["CLTQ67571"], "CLTQ67571")
-    new = _business_days(max(date(date.today().year, 12, 11), datetime.now(timezone.utc).date()), 3)
-    assert hannah["shipping"] == "Express" and hannah["date"] == f"Expected {_nice(new)}"
+    assert hannah["shipping"] == "Express" and hannah["date"] == f"Expected {_nice(hannah_dates()["express"])}"
     assert _order(cards["new address"], "CLTP44102")["address"] == "27 Linden Court, Apt 4B, Springfield, MA 01105"
     aisha = cards["CLTR20984"]["orders"]
     assert aisha[0]["notes"] == ["Replacement for order CLTR20984"] and "lamp" in aisha[0]["items"].lower()

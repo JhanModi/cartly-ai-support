@@ -260,10 +260,10 @@ def test_assumptions_change_staff_time_saved(app):
     o = _overview(app)
     used = o["week"]["value"]["replies_used"]
     assert o["settings"] == {"minutes_per_reply": 6.0, "hourly_cost": 25.0}
-    assert o["week"]["value"]["staff_saved"] == pytest.approx(used * 6 / 60 * 25)
+    assert o["week"]["value"]["staff_saved"] == pytest.approx(used * 6 / 60 * 25, abs=0.006)     # shown to the cent
     r = app.put("/api/overview/settings", json={"minutes_per_reply": 10, "hourly_cost": 40})
     assert r.status_code == 200
-    assert r.json()["week"]["value"]["staff_saved"] == pytest.approx(used * 10 / 60 * 40)
+    assert r.json()["week"]["value"]["staff_saved"] == pytest.approx(used * 10 / 60 * 40, abs=0.006)
     assert _overview(app)["settings"] == {"minutes_per_reply": 10.0, "hourly_cost": 40.0}    # saved
 
 

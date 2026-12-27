@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -101,6 +102,16 @@ def app(app_env, fake):
     httpx.post(f"{fake}/admin/reset", timeout=5)
     with httpx.Client(base_url=url, timeout=15) as c:
         yield c
+
+
+def hannah_dates() -> dict[str, date]:
+    """Hannah's order after a reset today: ships on the first Friday at least 5 days away, Express takes
+    3 business days (Wednesday), she flies the Friday after, Standard comes that Sunday."""
+    ships = datetime.now(timezone.utc).date() + timedelta(days=5)
+    while ships.weekday() != 4:
+        ships += timedelta(days=1)
+    return {"express": ships + timedelta(days=5), "flight": ships + timedelta(days=7),
+            "standard": ships + timedelta(days=9)}
 
 
 def _admin(fake: str, **cfg) -> None:
