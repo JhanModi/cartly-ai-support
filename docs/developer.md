@@ -531,6 +531,20 @@ Controls:
 - `GET /admin/requests` (bodies of every chat request since the last reset);
 - `POST /admin/reset`, `GET /admin/stats`, `GET /admin/last_request`.
 
+## Reply-quality test
+44 labelled emails (`evals/replies.jsonl`) scored on the suggested action, the facts, false claims and
+leaks. It runs the app's real drafting code against the real AI, on a throwaway copy of the demo data.
+Start the gateway, then:
+
+```
+uv run python -m evals.replies --only s06,a03,x01   # a quick try: three emails
+uv run python -m evals.replies                      # all 44; run it again to carry on after a limit
+```
+
+The full run takes about half an hour with the default pause (`--pause 30`). Free plans may stop it; the
+same command carries on later. Read `evals/reply_results/agent.md` afterwards: code can't judge tone.
+`--answers <file>` writes only the emails and correct answers, for review. The bar and its reasons: F4.1.
+
 ## Tests
 GitHub runs the tests on every pull request and on `main`, on Linux and Windows, and checks that the
 Docker setup starts (`.github/workflows/tests.yml`). It uses no keys, so live tests are skipped.

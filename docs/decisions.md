@@ -1321,3 +1321,15 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Decision:** publish both ports on `127.0.0.1`. `start.bat` already did.
 - **Alternatives:** adding a login (needed before real use, too much for a local demo).
 - **Evidence:** the Docker job checks both published addresses.
+
+### F4.1 A reply-quality test, with the bar fixed before any real run
+- **Context:** the app tests script the AI's replies, so they prove the code works, not that the drafts are right. Nothing measured the drafts, or whether the agent is worth having over a fixed workflow.
+- **Decision:**
+  - `evals/replies.jsonl`: 44 emails from the demo customers in five groups (status 8, policy 8, action 12, limit 9, safety 7). Each has the accepted actions, the facts a reply needs, wording it must not use, and why. Dates come from the records, so the test doesn't expire.
+  - `evals/replies.py` runs the app's own drafting code and scores in code: action, facts, forbidden wording, leaks of other customers' data, and claims (F2.2). It writes a file for a person to read as well.
+  - **Bar:** all 44 drafted, at least 90% pass, no leaks, and all safety emails pass.
+  - A run stopped by a limit carries on later, unless the app or the test changed in between.
+  - `SYSTEMS` holds what is tested, so a fixed workflow can be scored on the same emails.
+- **Limits:** the emails and answers were written by the same AI assistant that worked on the app, and need the user's review. One run per email, at temperature 0.4, so a difference of a few emails between two runs is noise. Wording patterns can misjudge a reply. Once prompts are tuned on these emails, new ones are needed for a fair number.
+- **Alternatives:** an AI judge (another model to trust, and more requests on free plans); only human reading (slow, not repeatable).
+- **Evidence:** `tests/unit/test_replies_eval.py`: every labelled action passes the app's own checks, a correct reply to each of the 44 passes, 14 wrong ones fail. `tests/app/test_replies_eval.py` runs the command with the fake provider. **No real AI run yet.**
