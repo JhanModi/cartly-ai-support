@@ -44,7 +44,7 @@ def view(values: dict | None) -> dict | None:
     cards = [{"id": s["id"], "text": s["card"], "status": s["status"], "done": s.get("done")}
              for s in values.get("suggestions") or [] if s["status"] != "dismissed"]
     return {"draft": values["draft"], "based_on": list(dict.fromkeys(values.get("sources") or [])),
-            "actions": cards}
+            "actions": cards, "warnings": values.get("warnings") or []}
 
 
 async def start(llm, checkpointer, email: dict, customer: dict | None, store=None) -> dict:

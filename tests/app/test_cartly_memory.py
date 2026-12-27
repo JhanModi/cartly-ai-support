@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, _waiting, hannah_dates
+from cartly_helpers import NO_TRIAGE, _admin, _bodies, _find, _start, _stop, _tool_results, _waiting, hannah_dates, hannah_express
 
 SIGNED = "\n\nBest wishes,\nCartly Support"
 MEMORY_TOOLS = {"get_my_orders", "get_order", "get_payments", "lookup_policy", "suggest_refund",
@@ -93,7 +93,7 @@ def test_send_stores_facts_from_records_and_claims_as_customer_says(app, fake):
     flight_day = f"{fly:%b} {fly.day}"
     long_note = "Wants to know " + "whether the cases will really make it in time " * 4
     _admin(fake, script=[
-        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": {"order_number": "CLTQ67571"}}]},
+        {"tool_calls": [{"name": "suggest_express_upgrade", "arguments": hannah_express()}]},
         {"content": f"Hi Hannah,\n\nYou fly out on {fly:%B} {fly.day}. The Cartly team will review your request." + SIGNED},
         {"content": f"Hi Hannah,\n\nYou fly out on {flight_day}, and we've upgraded order CLTQ67571 to Express, "
                     f"free of charge: it now arrives by {new:%b} {new.day}." + SIGNED},

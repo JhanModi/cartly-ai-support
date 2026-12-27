@@ -105,9 +105,10 @@ records:
 - **It belongs to the sender.** The order or payment is theirs.
 - **The policy allows it.** A refund only for a real duplicate charge, a replacement only within
   7 days of delivery, a return label only within 30 days.
-- **The order's state allows it.** No address change or cancellation once it has shipped. Express
-  only if it actually arrives sooner.
-- **It hasn't been done already.** No second refund for the same charge.
+- **The order's state allows it.** No address change or cancellation once it has shipped. Free
+  Express only if the customer's email names a date, Standard would miss it and Express makes it.
+- **It hasn't been done already.** No second refund for the same charge. An item is either
+  replaced or returned for a refund, never both.
 
 A suggestion that fails any check is dropped quietly and the person never sees it. When
 someone clicks Approve, the same checks run again, because things may have changed since the
@@ -119,7 +120,9 @@ first and does nothing. A customer can't be refunded twice by accident.
 
 ## The reply always tells the truth
 
-Before approval, the draft never promises anything. It says what the policy says and that the
+Before approval, the draft is told never to promise anything, and code checks it: a refund that
+never happened, an unknown amount or a wrong delivery date is corrected once, and anything left is
+shown to the person as a warning. It says what the policy says and that the
 team will review the request. If the action is dismissed, that draft is still true and stays
 as it is.
 

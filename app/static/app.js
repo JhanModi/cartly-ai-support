@@ -7,7 +7,7 @@ const state = {
   emails: [],
   selectedId: null,
   selected: null,
-  drafts: {},   // email id -> { text, basedOn, actions, status: "idle" | "loading" | "ready", busy, error }
+  drafts: {},   // email id -> { text, basedOn, actions, warnings, status: "idle" | "loading" | "ready", busy, error }
   summary: null,
   openConversations: new Set(),   // expanded "Previous conversations" rows
   filter: "all",                  // inbox chip: all | urgent | Billing | Shipping | Returns
@@ -228,7 +228,7 @@ async function openEmail(id) {
   const known = state.drafts[id];
   if (email.draft && (!known || known.status === "idle")) {
     state.drafts[id] = { status: "ready", text: email.draft.draft, basedOn: email.draft.based_on,
-                         actions: email.draft.actions || [], error: "" };
+                         actions: email.draft.actions || [], warnings: email.draft.warnings || [], error: "" };
   }
   const item = state.emails.find((e) => e.id === id);
   if (item && !item.is_read) { item.is_read = true; renderList(); }
@@ -429,12 +429,22 @@ function replySection(e) {
     const footer = el("div", "draft-footer");
     footer.append(el("p", "based-on", d.status === "loading" ? "" : basedOnText(d.basedOn)), actions);
     section.append(box);
+    if (d.status !== "loading" && d.warnings && d.warnings.length) section.append(draftWarnings(d.warnings));
     if (d.status !== "loading" && d.actions && d.actions.length) section.append(suggestionCards(e.id, d));
     if (d.confirmSend) section.append(sendAnywayBar(e.id, d));
     section.append(footer);
   }
   if (d.error) section.append(el("div", "notice", d.error));
   return section;
+}
+
+function draftWarnings(warnings) {
+  const box = el("div", "draft-warnings");
+  box.setAttribute("role", "status");
+  const list = el("ul");
+  for (const w of warnings) list.append(el("li", null, w));
+  box.append(el("p", null, "Check this reply before sending"), list);
+  return box;
 }
 
 function suggestionCards(id, d) {
@@ -504,6 +514,7 @@ async function decideAction(id, actionId, decision) {
     d.text = data.draft;
     d.basedOn = data.based_on || [];
     d.actions = data.actions || [];
+    d.warnings = data.warnings || [];
     if (state.selected && state.selected.id === id && data.customer) state.selected.customer = data.customer;
     if (decision === "approve") {
       const done = d.actions.find((a) => a.id === actionId);
@@ -527,6 +538,7 @@ async function makeDraft(id) {
     d.text = data.draft;
     d.basedOn = data.based_on || [];
     d.actions = data.actions || [];
+    d.warnings = data.warnings || [];
     d.status = "ready";
   } catch (err) {
     d.error = err.message;

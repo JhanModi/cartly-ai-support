@@ -1287,3 +1287,25 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 ### F1.2 Staff savings are compared to the cent
 - **Context:** `test_assumptions_change_staff_time_saved` compared the app's rounded $566.67 with 566.6667 under a tighter tolerance than a cent, so it passed or failed depending on the day's reply count.
 - **Decision:** the test allows for rounding to the cent. The app is unchanged.
+
+### F2.1 One item is returned or replaced, never both
+- **Context:** a return label and a replacement for the same item could both be approved (label first), and the returned item was then refunded too: a new $149 bookshelf plus $149. The other order was already refused.
+- **Decision:** three checks in `app/actions.py`: only one of the two is suggested per item in a draft; a replacement is refused once a label was sent for that item; a returned item isn't refunded if it was replaced (covers data recorded before this fix).
+- **Alternatives:** cancelling the label when a replacement is approved (the label may already be in use). A customer who changes their mind after a label needs a person to sort it out.
+- **Evidence:** `test_an_item_is_returned_or_replaced_never_both`, both orders, in one draft and in a later one.
+
+### F2.2 A reply's claims are checked in code
+- **Context:** "no promises, nothing invented" was only a prompt rule. A draft saying "We've refunded you $500.00" reached the screen unmarked, and a rewrite saying "arrives tomorrow" was accepted because only dollar amounts were compared.
+- **Decision:**
+  - `app/claims.py` compares each reply with the sender's records, the policy and the email: actions described as done, firm promises, amounts, dates and delivery dates.
+  - A first draft with problems gets one correction request. What's still wrong is shown as "Check this reply before sending". Sending isn't blocked: the check reads patterns, and the person decides.
+  - A rewrite must name the action and every amount and date in the fact, and add no new unbacked claim; otherwise code writes the sentence (as in C3.6).
+- **Limits:** it can miss unusual wordings, and it doesn't check text the person types before Send. Not measured on live drafts.
+- **Alternatives:** a second AI as judge (another request per draft, and it can be wrong too); blocking Send (a false alarm would stop a correct reply).
+- **Evidence:** `tests/unit/test_claims.py`: 23 false or unapproved claims caught, 20 ordinary sentences left alone. Code's own confirmation sentence for every action kind raises no warning.
+
+### F2.3 Free Express needs a date from the customer's email
+- **Context:** C3.7 says free when it helps meet a date the customer needs, but code only checked that Express was faster, so any unshipped order qualified.
+- **Decision:** `suggest_express_upgrade` takes `needed_by`. Code requires that date to be in the customer's own email ("December 18", "the 18th", "Friday", "Christmas"), Standard to miss it and Express to make it. The card shows the date. Checked again at approval, counted from the day the email was sent. Drafts paused before this change need a Regenerate.
+- **Alternatives:** trusting the AI's date (it could invent one); taking any date in the email without asking the AI (an order date would count).
+- **Evidence:** `test_express_is_only_free_for_a_date_the_customer_named`; `test_dates_a_customer_might_write`.

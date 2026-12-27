@@ -114,6 +114,12 @@ def hannah_dates() -> dict[str, date]:
             "standard": ships + timedelta(days=9)}
 
 
+def hannah_express() -> dict:
+    """The Express suggestion's arguments, naming the date in Hannah's email."""
+    fly = hannah_dates()["flight"]
+    return {"order_number": "CLTQ67571", "needed_by": f"{fly:%B} {fly.day}"}
+
+
 def _admin(fake: str, **cfg) -> None:
     assert httpx.post(f"{fake}/admin/config", json=cfg, timeout=5).status_code == 200
 

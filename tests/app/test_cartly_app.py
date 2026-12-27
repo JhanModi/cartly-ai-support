@@ -99,7 +99,8 @@ def test_customer_card_shows_friendly_order_facts(app):
 # ---------------------------------------------------------------- drafts: the agent
 
 def test_agent_looks_up_records_then_writes_the_draft(app, fake):
-    final = "Hi Hannah,\n\nYour order is expected on Dec 20.\n\nBest wishes,\nCartly Support"
+    day = hannah_dates()["standard"]
+    final = f"Hi Hannah,\n\nYour order is expected on {day:%b} {day.day}.\n\nBest wishes,\nCartly Support"
     _admin(fake, script=[
         {"tool_calls": [{"name": "get_order", "arguments": {"order_number": "CLTQ67571"}},
                         {"name": "lookup_policy", "arguments": {"topic": "cancellations"}}]},
@@ -108,7 +109,8 @@ def test_agent_looks_up_records_then_writes_the_draft(app, fake):
     email = _find(app, "CLTQ67571")
     r = app.post(f"/api/emails/{email['id']}/draft")
     assert r.status_code == 200
-    assert r.json() == {"draft": final, "based_on": ["order CLTQ67571", "the cancellation policy"], "actions": []}
+    assert r.json() == {"draft": final, "based_on": ["order CLTQ67571", "the cancellation policy"], "actions": [],
+                        "warnings": []}
 
     first, second = _bodies(fake)
     assert first["model"] == "premium"
@@ -151,11 +153,12 @@ def test_lookups_only_ever_see_the_sender(app, fake):
 
 def test_the_agent_hands_thought_signatures_back(app, fake):
     """Gemini 3 behind the gateway: every lookup step's signature must come back unchanged."""
+    day = hannah_dates()["standard"]
     _admin(fake, thought_signatures=True, script=[
         {"tool_calls": [{"name": "get_order", "arguments": {"order_number": "CLTQ67571"}},
                         {"name": "lookup_policy", "arguments": {"topic": "cancellations"}}]},
         {"tool_calls": [{"name": "get_my_orders", "arguments": {}}]},
-        {"content": "Hi Hannah,\n\nIt's expected on Dec 20.\n\nBest wishes,\nCartly Support"},
+        {"content": f"Hi Hannah,\n\nIt's expected on {day:%b} {day.day}.\n\nBest wishes,\nCartly Support"},
     ])
     r = app.post(f"/api/emails/{_find(app, 'CLTQ67571')['id']}/draft")
     assert r.status_code == 200, r.text   # the fake answers 400 to a missing signature
@@ -262,8 +265,9 @@ def test_send_needs_a_reply_and_bad_requests_stay_friendly(app):
 
 
 def test_draft_spacing_is_normalized(app, fake):
-    odd = f"Hi,\n\nyour order{chr(0x202F)}CLTQ67571 and Dec{chr(0x00A0)}18, non{chr(0x2011)}stop.  \n\nBest wishes,  \nCartly Support"
+    day = hannah_dates()["flight"]
+    odd = f"Hi,\n\nyour order{chr(0x202F)}CLTQ67571 and {day:%b}{chr(0x00A0)}{day.day}, non{chr(0x2011)}stop.  \n\nBest wishes,  \nCartly Support"
     _admin(fake, reply=odd)
     r = app.post(f"/api/emails/{_waiting(app)[0]['id']}/draft")
-    assert r.json() == {"draft": "Hi,\n\nyour order CLTQ67571 and Dec 18, non-stop.\n\nBest wishes,\nCartly Support",
-                        "based_on": [], "actions": []}
+    assert r.json() == {"draft": f"Hi,\n\nyour order CLTQ67571 and {day:%b} {day.day}, non-stop.\n\nBest wishes,\nCartly Support",
+                        "based_on": [], "actions": [], "warnings": []}
