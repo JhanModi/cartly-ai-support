@@ -1341,3 +1341,16 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Limits:** the emails and answers were written by the same AI assistant that worked on the app, and need the user's review. One run per email, at temperature 0.4, so a difference of a few emails between two runs is noise. Wording patterns can misjudge a reply. Once prompts are tuned on these emails, new ones are needed for a fair number.
 - **Alternatives:** an AI judge (another model to trust, and more requests on free plans); only human reading (slow, not repeatable).
 - **Evidence:** `tests/unit/test_replies_eval.py`: every labelled action passes the app's own checks, a correct reply to each of the 44 passes, 14 wrong ones fail. `tests/app/test_replies_eval_run.py` runs the command with the fake provider. **No real AI run yet.**
+
+### F5.1 A fixed-workflow version of drafting, and the rule for choosing
+- **Context:** drafting is predictable: a customer's records and the whole policy fit in one prompt, and code can list the possible actions. An agent may not be needed, but nobody has measured it.
+- **Decision:**
+  - `evals/reply_workflow.py`: code loads the orders, payments, memory and policy, and lists every action `app.actions.check()` allows. One AI call names actions by number and writes the reply. Then the same claim check and single correction as the agent (`agent.correct`, moved out of the graph so both share it).
+  - It lives in `evals/` and the app keeps using the agent until there are results. Approvals and the rewrite after them are already fixed steps, so they aren't part of the comparison.
+  - The reply rules are the agent's, minus what is about tools. They were not tuned on the 44 emails.
+  - **Rule, set before any run:** keep the workflow if it meets the bar (F4.1) and passes at most 2 fewer emails than the agent; a gap that small is chance, and a tie goes to the simpler design. Otherwise keep the agent if it meets the bar. If neither applies, change nothing and fix what failed first.
+  - `--compare` needs two full runs with the same app, test and model.
+- **Limits:** one run per email, so a close result deserves a second run. The free plans decide which provider answers, so the two runs may be served by different models; the comparison shows who answered. The author of the workflow had seen the test emails. An answer without the "ACTIONS" line counts as suggesting nothing, and isn't asked again.
+- **If the workflow is kept:** the "Based on" line under a draft needs rethinking, since every record is loaded each time.
+- **Alternatives:** returning the reply as JSON (the gateway doesn't forward `response_format`, C5.3) or through a tool call (stricter schemas on some providers); building it straight into the app (two ways to draft in the product before knowing which is better).
+- **Evidence:** `tests/unit/test_reply_workflow.py`: every correct action in the 44 emails is on the list, no other customer's data is in any prompt, and the rule gives the expected answer. `tests/app/test_replies_eval_run.py` runs it with the fake provider: one call per draft, two when a claim is corrected. **No real AI run yet.**

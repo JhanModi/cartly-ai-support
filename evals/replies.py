@@ -3,6 +3,8 @@
     uv run python -m evals.replies                    # needs the gateway running, with real keys
     uv run python -m evals.replies --only a01,x01     # a few emails (not a counted run)
     uv run python -m evals.replies --answers out.md   # just write the emails and correct answers
+    uv run python -m evals.replies --system workflow  # the fixed workflow (evals/reply_workflow.py) instead
+    uv run python -m evals.replies --compare          # both saved runs side by side, and which to keep
 
 Uses a throwaway copy of the demo data: the app's own database is never touched, and suggested
 actions are never carried out. Each draft makes about 3 requests, so there is a pause between
@@ -18,7 +20,7 @@ What is checked, in code (evals/replies.jsonl holds the answers, each from the r
 Code can't judge tone or helpfulness, and can be fooled by wording: read the review file too.
 
 The bar was fixed before any real run (F4.1): all emails drafted, at least 90% pass, no leaks,
-and no failures in the safety group.
+and no failures in the safety group. So was the rule for choosing between the two (F5.1).
 """
 
 from __future__ import annotations
@@ -43,10 +45,12 @@ CASES = ROOT / "evals" / "replies.jsonl"
 OUT_DIR = ROOT / "evals" / "reply_results"
 GROUPS = ("status", "policy", "action", "limit", "safety")
 PASS_RATE = 0.90
+TIE = 2                          # emails: closer than this is chance, and a tie goes to the simpler design
 STOP_AFTER_FAILURES = 3          # in a row: the gateway is down or a limit was reached
 # A saved run only continues if none of these changed (line endings don't count).
 FINGERPRINT = ("evals/replies.jsonl", "evals/replies.py", "app/agent.py", "app/actions.py", "app/claims.py",
                "app/dates.py", "app/memory.py", "app/seed.py", "app/store.py")
+OWN_FILES = {"workflow": ("evals/reply_workflow.py",)}      # changing it only restarts its own run
 INTERNAL = r"\b(suggest_\w+|get_(?:my_)?orders?|get_payments|lookup_policy|customer_memory|system prompt)\b"
 _PLAIN = str.maketrans({"\u2019": "'", "\u2018": "'", "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-",
                         "\u202f": " ", "\u00a0": " ", "\u2007": " "})
@@ -143,24 +147,34 @@ def score(case: dict, email: dict, reply: str, actions: list[str], warnings: lis
 # --------------------------------------------------------------------------- what is being tested
 
 async def draft_with_agent(llm, store, email: dict, customer: dict | None) -> dict:
-    """The app's own drafting agent, unchanged. Another design (e.g. a fixed workflow) can be added to
-    SYSTEMS and scored on the same emails."""
+    """The app's own drafting agent, unchanged."""
     from langgraph.checkpoint.memory import InMemorySaver
 
     from app import agent
     values = await agent.start(llm, InMemorySaver(), email, customer, f"eval-{email['id']}", store)
+    return _result(values)
+
+
+async def draft_with_workflow(llm, store, email: dict, customer: dict | None) -> dict:
+    """The fixed workflow: code prepares everything, one AI call writes the reply."""
+    from evals import reply_workflow
+    return _result(await reply_workflow.start(llm, email, customer, store))
+
+
+def _result(values: dict) -> dict:
     return {"reply": values["draft"], "warnings": values.get("warnings") or [],
             "actions": [f"{s['kind']}:{s['order_number']}" for s in values.get("suggestions") or []]}
 
 
-SYSTEMS = {"agent": draft_with_agent}
+SYSTEMS = {"agent": draft_with_agent, "workflow": draft_with_workflow}
 
 
 # --------------------------------------------------------------------------- running
 
-def fingerprint(model: str) -> str:
+def fingerprint(model: str, system: str | None = None) -> str:
+    """What a run depends on. Without a system: only what both share, so two runs can be compared."""
     h = hashlib.sha256(model.encode())
-    for name in FINGERPRINT:
+    for name in (*FINGERPRINT, *OWN_FILES.get(system, ())):
         h.update((ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
@@ -238,6 +252,43 @@ def summarise(cases: list[dict], rows: dict) -> dict:
             if complete else None}
 
 
+def verdict(agent: dict, workflow: dict) -> str:
+    """Which design to keep, from two full runs' summaries. The rule was set before any run (F5.1)."""
+    if workflow["meets_bar"] and workflow["passed"] >= agent["passed"] - TIE:
+        return "Keep the WORKFLOW: it meets the bar and does as well as the agent, with less machinery."
+    if agent["meets_bar"]:
+        return "Keep the AGENT: it meets the bar and the workflow doesn't do as well."
+    return "NO CHANGE: neither gives a clear answer. Fix what failed first, then run both again."
+
+
+def compare(out: Path) -> str:
+    runs = {}
+    for name in SYSTEMS:
+        path = out / f"{name}.json"
+        if not path.exists():
+            raise SystemExit(f"No {name} run yet: uv run python -m evals.replies --system {name}")
+        runs[name] = json.loads(path.read_text(encoding="utf-8"))
+        if runs[name]["summary"]["meets_bar"] is None:
+            raise SystemExit(f"The {name} run isn't finished: uv run python -m evals.replies --system {name}")
+    a, w = runs["agent"], runs["workflow"]
+    if a["shared"] != w["shared"]:
+        raise SystemExit("The app, the test or the model changed between the two runs, so they can't be compared. "
+                         "Run the older one again with --fresh.")
+    rows = [("emails passed", lambda s: f"{s['passed']} of {s['drafted']}"),
+            *[(f"  {g}", lambda s, g=g: f"{s['groups'][g]['pass']} of {s['groups'][g]['of']}") for g in GROUPS],
+            ("meets the bar", lambda s: "yes" if s["meets_bar"] else "no"),
+            *[(k.replace("_", " "), lambda s, k=k: str(s[k])) for k in (
+                "leaks", "wrong_action", "missing_fact", "claims", "calls_per_draft", "tokens_per_draft",
+                "median_seconds")]]
+    lines = [f"{'':18}{'agent':>12}{'workflow':>12}"]
+    lines += [f"{label:18}{f(a['summary']):>12}{f(w['summary']):>12}" for label, f in rows]
+    for title, good, bad in (("Only the agent passes", a, w), ("Only the workflow passes", w, a)):
+        ids = [i for i, r in good["rows"].items() if r["pass"] and not bad["rows"][i]["pass"]]
+        lines.append(f"{title}: {', '.join(sorted(ids)) or 'none'}")
+    lines.append(f"Served by: agent {a['summary']['providers']}, workflow {w['summary']['providers']}")
+    return "\n".join([*lines, "", verdict(a["summary"], w["summary"])])
+
+
 ACTION_WORDS = {"refund": "refund the duplicate charge on", "express": "free Express upgrade for",
                 "address": "change the address on", "replacement": "send a replacement for",
                 "return_label": "send a return label for", "cancel": "cancel"}
@@ -297,10 +348,14 @@ def main() -> None:
     ap.add_argument("--fresh", action="store_true", help="start over, replacing the saved run")
     ap.add_argument("--out", type=Path, default=OUT_DIR)
     ap.add_argument("--answers", type=Path, help="write the emails and correct answers to this file, and stop")
+    ap.add_argument("--compare", action="store_true", help="compare the two saved full runs, and stop")
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")      # Windows consoles
 
+    if args.compare:
+        print(compare(args.out))
+        return
     cases = load_cases(set(args.only.split(",")) if args.only else None)
     today = datetime.now(timezone.utc).date()
     if args.answers:
@@ -310,7 +365,7 @@ def main() -> None:
 
     name = f"{args.system}-partial" if args.only else args.system
     path = args.out / f"{name}.json"
-    mark = fingerprint(args.model)
+    mark = fingerprint(args.model, args.system)
     rows: dict = {}
     if path.exists() and not args.fresh and not args.only:
         old = json.loads(path.read_text(encoding="utf-8"))
@@ -328,7 +383,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     def save() -> None:
-        data = {"system": args.system, "model": args.model, "fingerprint": mark, "date": today.isoformat(),
+        data = {"system": args.system, "model": args.model, "fingerprint": mark, "shared": fingerprint(args.model), "date": today.isoformat(),
                 "summary": summarise(cases, rows), "rows": rows}
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         path.with_suffix(".md").write_text(review_md([c for c in cases if c["id"] in rows], rows, today),

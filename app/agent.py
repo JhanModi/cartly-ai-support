@@ -29,6 +29,7 @@ import logging
 import operator
 import os
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -263,6 +264,23 @@ def with_fact(draft: str, fact: str) -> str:
     return f"{draft[:idx].rstrip()}\n\n{fact}\n\n{draft[idx:]}"
 
 
+async def correct(llm: ChatOpenAI, text: str, check: Callable[[str], list[str]], email_id: int) -> tuple[str, list[str]]:
+    """One chance to fix the claims `check` objects to. Returns the reply and what's still wrong with it."""
+    found = check(text)
+    if found:
+        listed = "\n".join(f"- {p}" for p in found[:MAX_FIX_PROBLEMS])
+        try:
+            reply = await llm.ainvoke([SystemMessage(FIX_PROMPT),
+                                       HumanMessage(f"Problems:\n{listed}\n\nReply:\n{text}")])
+            fixed = polish(_text(reply.content))
+            cut = (reply.response_metadata or {}).get("finish_reason") == "length"
+            if fixed.startswith("Hi") and not cut and len(left := check(fixed)) < len(found):
+                text, found = fixed, left
+        except Exception as e:  # noqa: BLE001 - keep the draft, with its warnings
+            log.warning("couldn't correct draft for email %s: %s: %s", email_id, type(e).__name__, e)
+    return text, found
+
+
 def _today() -> str:
     d = datetime.now(timezone.utc)
     return f"{d:%A}, {d:%B} {d.day}, {d.year}"
@@ -342,19 +360,7 @@ def build_graph(llm: ChatOpenAI, scope: CustomerScope, email: dict, checkpointer
             raise DraftFailed("draft truncated")   # a reply cut off mid-sentence is worse than retrying
         if not text:
             raise DraftFailed("empty draft")
-        check = check_reply(state, state.get("suggestions") or [])
-        found = check(text)
-        if found:      # one correction; what's still wrong after it is shown to the person
-            listed = "\n".join(f"- {p}" for p in found[:MAX_FIX_PROBLEMS])
-            try:
-                reply = await llm.ainvoke([SystemMessage(FIX_PROMPT),
-                                           HumanMessage(f"Problems:\n{listed}\n\nReply:\n{text}")])
-                fixed = polish(_text(reply.content))
-                cut = (reply.response_metadata or {}).get("finish_reason") == "length"
-                if fixed.startswith("Hi") and not cut and len(left := check(fixed)) < len(found):
-                    text, found = fixed, left
-            except Exception as e:  # noqa: BLE001 - keep the draft, with its warnings
-                log.warning("couldn't correct draft for email %s: %s: %s", email["id"], type(e).__name__, e)
+        text, found = await correct(llm, text, check_reply(state, state.get("suggestions") or []), email["id"])
         return {"draft": text, "finish_reason": reason, "warnings": found}
 
     def review(state: DraftState) -> dict:

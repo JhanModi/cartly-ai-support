@@ -545,6 +545,19 @@ The full run takes about half an hour with the default pause (`--pause 30`). Fre
 same command carries on later. Read `evals/reply_results/agent.md` afterwards: code can't judge tone.
 `--answers <file>` writes only the emails and correct answers, for review. The bar and its reasons: F4.1.
 
+### Agent or fixed workflow?
+`evals/reply_workflow.py` writes the same drafts without an agent: code loads the records and lists the
+possible actions, and one AI call picks from the list and writes the reply. The app doesn't use it. To compare:
+
+```
+uv run python -m evals.replies                      # the agent, all 44
+uv run python -m evals.replies --system workflow    # the workflow, all 44
+uv run python -m evals.replies --compare            # side by side, and which one to keep
+```
+
+Don't change the app or the test between the two runs; `--compare` refuses if they changed. The rule for
+choosing was set before any run: F5.1.
+
 ## Tests
 GitHub runs the tests on every pull request and on `main`, on Linux and Windows, and checks that the
 Docker setup starts (`.github/workflows/tests.yml`). It uses no keys, so live tests are skipped.

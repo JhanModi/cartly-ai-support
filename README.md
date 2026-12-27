@@ -90,8 +90,8 @@ picks the provider, removes personal data for outside providers and restores it 
   saved money too, so the safe default stayed.
 - **Reply quality.** 44 labelled emails check the AI's drafts for the right action, the right
   facts, false claims and data leaks. This test is ready but **hasn't been scored on a real AI yet**.
-- **Still open:** whether the drafting agent beats a simpler fixed workflow. The same 44 emails are
-  meant to settle that.
+- **Agent or fixed workflow?** A simpler version that drafts with one AI call is ready to be scored
+  on the same 44 emails. The rule for choosing between them was written down first; **no results yet**.
 
 How to run them: [docs/developer.md](docs/developer.md). Why things are the way they are:
 [docs/decisions.md](docs/decisions.md), which starts with the five decisions that matter most.
