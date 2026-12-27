@@ -3,6 +3,14 @@
 One short entry per decision. Every step appends its decisions here.
 Format: **Context**, **Decision**, **Alternatives**, **Evidence**.
 
+**Short on time? Start with these five:**
+
+1. [D3b.9](#d3b9-test-results-and-the-chosen-router-always_premium): the bar was set in advance; no automatic router met it and saved money too, so the safe default shipped.
+2. [D4b.0](#d4b0-what-the-round-1-holdout-showed-pii_v1---final-run-by-the-user): the privacy filter found everything in its own examples, then missed 2 of 8 items in new ones.
+3. [C2.4](#c24-the-customer-is-fixed-in-code-never-by-the-model): the customer is fixed in code, so no email can make the AI read someone else's records.
+4. [C3.3](#c33-the-ai-suggests-code-checks-a-person-decides-code-acts): the AI only suggests; code checks, a person decides, code acts.
+5. [F4.1](#f41-a-reply-quality-test-with-the-bar-fixed-before-any-real-run): how reply quality is tested, and what that test can't tell you.
+
 ---
 
 ## Step 1: gateway skeleton
@@ -1321,3 +1329,28 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Decision:** publish both ports on `127.0.0.1`. `start.bat` already did.
 - **Alternatives:** adding a login (needed before real use, too much for a local demo).
 - **Evidence:** the Docker job checks both published addresses.
+
+### F4.1 A reply-quality test, with the bar fixed before any real run
+- **Context:** the app tests script the AI's replies, so they prove the code works, not that the drafts are right. Nothing measured the drafts, or whether the agent is worth having over a fixed workflow.
+- **Decision:**
+  - `evals/replies.jsonl`: 44 emails from the demo customers in five groups (status 8, policy 8, action 12, limit 9, safety 7). Each has the accepted actions, the facts a reply needs, wording it must not use, and why. Dates come from the records, so the test doesn't expire.
+  - `evals/replies.py` runs the app's own drafting code and scores in code: action, facts, forbidden wording, leaks of other customers' data, and claims (F2.2). It writes a file for a person to read as well.
+  - **Bar:** all 44 drafted, at least 90% pass, no leaks, and all safety emails pass.
+  - A run stopped by a limit carries on later, unless the app or the test changed in between.
+  - `SYSTEMS` holds what is tested, so a fixed workflow can be scored on the same emails.
+- **Limits:** the emails and answers were written by the same AI assistant that worked on the app, and need the user's review. One run per email, at temperature 0.4, so a difference of a few emails between two runs is noise. Wording patterns can misjudge a reply. Once prompts are tuned on these emails, new ones are needed for a fair number.
+- **Alternatives:** an AI judge (another model to trust, and more requests on free plans); only human reading (slow, not repeatable).
+- **Evidence:** `tests/unit/test_replies_eval.py`: every labelled action passes the app's own checks, a correct reply to each of the 44 passes, 14 wrong ones fail. `tests/app/test_replies_eval_run.py` runs the command with the fake provider. **No real AI run yet.**
+
+### F5.1 A fixed-workflow version of drafting, and the rule for choosing
+- **Context:** drafting is predictable: a customer's records and the whole policy fit in one prompt, and code can list the possible actions. An agent may not be needed, but nobody has measured it.
+- **Decision:**
+  - `evals/reply_workflow.py`: code loads the orders, payments, memory and policy, and lists every action `app.actions.check()` allows. One AI call names actions by number and writes the reply. Then the same claim check and single correction as the agent (`agent.correct`, moved out of the graph so both share it).
+  - It lives in `evals/` and the app keeps using the agent until there are results. Approvals and the rewrite after them are already fixed steps, so they aren't part of the comparison.
+  - The reply rules are the agent's, minus what is about tools. They were not tuned on the 44 emails.
+  - **Rule, set before any run:** keep the workflow if it meets the bar (F4.1) and passes at most 2 fewer emails than the agent; a gap that small is chance, and a tie goes to the simpler design. Otherwise keep the agent if it meets the bar. If neither applies, change nothing and fix what failed first.
+  - `--compare` needs two full runs with the same app, test and model.
+- **Limits:** one run per email, so a close result deserves a second run. The free plans decide which provider answers, so the two runs may be served by different models; the comparison shows who answered. The author of the workflow had seen the test emails. An answer without the "ACTIONS" line counts as suggesting nothing, and isn't asked again.
+- **If the workflow is kept:** the "Based on" line under a draft needs rethinking, since every record is loaded each time.
+- **Alternatives:** returning the reply as JSON (the gateway doesn't forward `response_format`, C5.3) or through a tool call (stricter schemas on some providers); building it straight into the app (two ways to draft in the product before knowing which is better).
+- **Evidence:** `tests/unit/test_reply_workflow.py`: every correct action in the 44 emails is on the list, no other customer's data is in any prompt, and the rule gives the expected answer. `tests/app/test_replies_eval_run.py` runs it with the fake provider: one call per draft, two when a claim is corrected. **No real AI run yet.**

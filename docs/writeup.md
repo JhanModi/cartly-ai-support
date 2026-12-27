@@ -53,7 +53,7 @@ Everything runs with one `docker compose up`.
 
 ## Lessons, with the evidence
 
-### 1. The routing experiment failed its bar, so the safe default shipped
+### 1. No router was worth shipping, so the safe default stayed
 
 The gateway was supposed to route each request automatically: easy questions to the free local
 model, hard ones to a premium model. I wrote the rule for success **before** running anything: on
@@ -71,7 +71,9 @@ I built three candidates and tuned them on a separate development set:
   accuracy (66.7%). But it sent **4 of 15** premium prompts to the cheap model: 26.7%, against a bar
   of 15%.
 
-So no router met the bar, and `auto` routing defaults to always using premium. It's tempting to
+So no router both met the bar and saved money. The v2 rules met it, but only by sending everything
+to premium, and the judge saved money but missed it. `auto` routing therefore defaults to always
+using premium, which does the same as the v2 rules with less code. It's tempting to
 lower the bar after seeing the results, or to ship the judge anyway for the savings. Both would
 have defeated the point of writing the rule first.
 
