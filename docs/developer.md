@@ -14,6 +14,8 @@ through `OLLAMA_BASE_URL=http://host.docker.internal:11434/v1` (providers may se
 env var that replaces `base_url` when set). Cartly's databases live in the `cartly-data` volume and
 are seeded on first start; `docker compose down -v` resets them, or
 `docker compose exec cartly python -m app.seed` while running. Decision C7.2.
+Both ports are published on `127.0.0.1` only, because neither service has a login: don't open them to
+a network without adding one (F3.2).
 
 ## Screenshots
 `uv run python scripts/screenshots.py` re-captures `docs/screenshots/` (light and dark) from a
@@ -530,6 +532,9 @@ Controls:
 - `POST /admin/reset`, `GET /admin/stats`, `GET /admin/last_request`.
 
 ## Tests
+GitHub runs the tests on every pull request and on `main`, on Linux and Windows, and checks that the
+Docker setup starts (`.github/workflows/tests.yml`). It uses no keys, so live tests are skipped.
+
 Tests start two fake providers (`a`: fast class, small window; `b`: premium class) and the
 gateway as real processes on free ports, and only talk to them over HTTP. Live tests
 (`@pytest.mark.live`) use the real `providers.toml` and `.env` and are skipped unless `LIVE=1`.
