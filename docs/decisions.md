@@ -3,6 +3,14 @@
 One short entry per decision. Every step appends its decisions here.
 Format: **Context**, **Decision**, **Alternatives**, **Evidence**.
 
+**Short on time? Start with these five:**
+
+1. [D3b.9](#d3b9-test-results-and-the-chosen-router-always_premium): the bar was set in advance; no automatic router met it and saved money too, so the safe default shipped.
+2. [D4b.0](#d4b0-what-the-round-1-holdout-showed-pii_v1---final-run-by-the-user): the privacy filter found everything in its own examples, then missed 2 of 8 items in new ones.
+3. [C2.4](#c24-the-customer-is-fixed-in-code-never-by-the-model): the customer is fixed in code, so no email can make the AI read someone else's records.
+4. [C3.3](#c33-the-ai-suggests-code-checks-a-person-decides-code-acts): the AI only suggests; code checks, a person decides, code acts.
+5. [F4.1](#f41-a-reply-quality-test-with-the-bar-fixed-before-any-real-run): how reply quality is tested, and what that test can't tell you.
+
 ---
 
 ## Step 1: gateway skeleton

@@ -1,5 +1,7 @@
 # Cartly Support: an AI support inbox you can trust, on a gateway you control
 
+[![Tests](https://github.com/JhanModi/cartly-ai-support/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/JhanModi/cartly-ai-support/actions/workflows/tests.yml)
+
 **An AI-assisted customer support inbox for a fictional online store. It drafts replies from the
 store's real records, suggests refunds and fixes that a person approves, and keeps customer data
 away from AI providers. It runs on its own AI gateway, which handles failover, privacy and cost.**
@@ -41,7 +43,7 @@ Dark mode versions are in [docs/screenshots/](docs/screenshots/).
 | Part | What it shows | Read more |
 |---|---|---|
 | **AI gateway** | **AI infrastructure.** One OpenAI-compatible endpoint in front of Groq, Gemini and a local model (Ollama). Failover between providers, circuit breakers, context-window checks, routing measured with evals, and personal data (emails, phone numbers, card numbers, keys) redacted before it reaches an outside provider, then restored. | [developer guide](docs/developer.md) |
-| **Drafting** | **A LangGraph agent with scoped tools.** The agent looks up orders, payments and policy, but only ever for the sender: the customer is fixed in code from the email address, so a prompt can't reach anyone else's records. | [explainer](docs/explainers/phase2.md) |
+| **Drafting** | **A LangGraph agent with scoped tools.** The agent looks up orders, payments and policy, but only ever for the sender: the customer is fixed in code from the email address, so a prompt can't reach anyone else's records. Code then checks each draft for refunds that never happened, unapproved promises and wrong amounts or dates, and warns the person before they send it. | [explainer](docs/explainers/phase2.md) |
 | **Approvals** | **Human-in-the-loop.** The agent may only *suggest* a refund, an Express upgrade, a replacement and so on. Code checks each suggestion against the records and policy; the draft pauses (LangGraph `interrupt` with a saved checkpoint) until a person approves; the action runs exactly once. | [explainer](docs/explainers/phase3.md) |
 | **Memory** | **Long-term memory with a defence against poisoning.** Short notes per customer, kept across conversations. A note only counts as a fact if it matches the records; anything else is stored as "Customer says: …", so a customer can't talk the AI into believing them. | [explainer](docs/explainers/phase4.md) |
 | **Triage** | **Agents SDK handoffs.** Every email is sorted on arrival by a triage agent that hands off to a Billing, Shipping, Returns or General specialist, which flags urgency with a reason. Tracing to OpenAI is switched off. | [explainer](docs/explainers/phase5.md) |
@@ -78,6 +80,21 @@ flowchart LR
 
 The app never talks to a provider directly: every AI request goes through the gateway, which
 picks the provider, removes personal data for outside providers and restores it in the answer.
+
+## How it's tested
+
+- **Automatic tests.** More than 450 tests run on Linux and Windows for every pull request, and
+  the Docker setup is built and started too. They use a stand-in AI provider, so they need no keys.
+- **Measured, not assumed.** Routing and privacy were scored on labelled examples, including ones
+  held back until the end. The routing pass mark was set in advance; no automatic router met it and
+  saved money too, so the safe default stayed.
+- **Reply quality.** 44 labelled emails check the AI's drafts for the right action, the right
+  facts, false claims and data leaks. This test is ready but **hasn't been scored on a real AI yet**.
+- **Still open:** whether the drafting agent beats a simpler fixed workflow. The same 44 emails are
+  meant to settle that.
+
+How to run them: [docs/developer.md](docs/developer.md). Why things are the way they are:
+[docs/decisions.md](docs/decisions.md), which starts with the five decisions that matter most.
 
 ## Run it
 
