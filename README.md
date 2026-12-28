@@ -89,9 +89,12 @@ picks the provider, removes personal data for outside providers and restores it 
   held back until the end. The routing pass mark was set in advance; no automatic router met it and
   saved money too, so the safe default stayed.
 - **Reply quality.** 44 labelled emails check the AI's drafts for the right action, the right
-  facts, false claims and data leaks. This test is ready but **hasn't been scored on a real AI yet**.
-- **Agent or fixed workflow?** A simpler version that drafts with one AI call is ready to be scored
-  on the same 44 emails. The rule for choosing between them was written down first; **no results yet**.
+  facts, false claims and data leaks. First real run (December 2026): the agent passed **34 of 44**,
+  short of the 40 set in advance, so **the drafts aren't good enough yet to send unread**.
+- **Agent or fixed workflow?** A simpler version that drafts with one AI call passed **35 of 44**, with
+  about a third of the AI calls and less than half the text. It missed the bar too, so by the rule
+  written down first, nothing changes until the failures are fixed. Every reply is in
+  [evals/reply_results/](evals/reply_results/).
 
 How to run them: [docs/developer.md](docs/developer.md). Why things are the way they are:
 [docs/decisions.md](docs/decisions.md), which starts with the five decisions that matter most.

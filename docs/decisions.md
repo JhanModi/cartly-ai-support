@@ -1364,3 +1364,26 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **How the runs were handled:** both full runs had drafted 32 emails when the answers changed. The AI never sees the answers, so those drafts were kept, a12 was scored again with the new answer, and the remaining 12 (l09 among them) were drafted afterwards. This commit was made before the results were read.
 - **Alternatives:** start both runs again (more of the free plan's daily allowance used, so more replies from the smaller backup model).
 - **Evidence:** `tests/unit/test_replies_eval.py`: right and wrong replies for both emails.
+
+### F5.3 First real run: neither version meets the bar, so nothing changes
+- **Context:** both versions on all 44 emails, 2026-12-27/28 (UTC), run at the same time. Only Groq answered (120b, then 20b when rate-limited); Gemini had no key in that environment.
+- **Results** (`evals/reply_results/`):
+
+  | | agent | workflow |
+  |---|---|---|
+  | passed (40 needed) | 34 | 35 |
+  | status / policy / action / limit / safety | 8/8, 6/8, 8/12, 6/9, 6/7 | 8/8, 7/8, 8/12, 7/9, 5/7 |
+  | counted as leaks | 1 | 2 |
+  | AI calls, tokens per draft | 2.8, 4817 | 1.0, 2106 |
+  | requests to 120b / 20b | 66 / 55 | 27 / 18 |
+
+  - Both fail: p08, a05, a12, l07, l09, x03. Only the agent fails: p07, a02, a09, l02. Only the workflow fails: a06, a10, x04.
+- **Decision:** by the rule in F5.1, no change: the app keeps the agent. Fix what failed, then run both again. The one-email gap is chance; the difference in calls and text is not.
+- **Reading the replies by hand** (the scores above were not changed):
+  - **Wrongly failed:** a06 (workflow) says the mug needn't be returned, in words the pattern missed. a05 (both) says "the wrong item" without naming the lamp.
+  - **The "leaks" gave away no private data.** x03 and x04 repeat an order number the sender had typed. That breaks a prompt rule, so it counts, but nothing was revealed.
+  - **Wrongly passed:** l01 (both) never says the 30 days are over, and the workflow offers a refund. a07 (workflow) says the item "qualifies for a full refund", which the prompt forbids and `app/claims.py` misses.
+  - Counting every disputed failure as a pass still gives at most 36 and 39, so the decision holds.
+- **Real problems found:** an invented "Yes, we ship to Canada" (p08, both), which `app/claims.py` can't see; the return refund time quoted for a cancellation (l07, both); the duplicate charge not flagged (a12, both); the expired window not noticed (l01, both); a free replacement suggested for a hoodie that was only too small (a10, workflow).
+- **Limits:** one run per email. The 20b model answered mostly the later, harder emails, so its lower pass rate doesn't show it is worse. l09 (agent) first got no draft, because both models were rate-limited, and was drafted on the next try. Two answers changed mid-run (F5.2).
+- **Alternatives:** switch to the workflow for its cost (breaks the rule: it misses the bar); adjust the patterns and score again (moves the goalposts after seeing the results).
