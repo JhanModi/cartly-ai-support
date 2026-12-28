@@ -1387,3 +1387,15 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Real problems found:** an invented "Yes, we ship to Canada" (p08, both), which `app/claims.py` can't see; the return refund time quoted for a cancellation (l07, both); the duplicate charge not flagged (a12, both); the expired window not noticed (l01, both); a free replacement suggested for a hoodie that was only too small (a10, workflow).
 - **Limits:** one run per email. The 20b model answered mostly the later, harder emails, so its lower pass rate doesn't show it is worse. l09 (agent) first got no draft, because both models were rate-limited, and was drafted on the next try. Two answers changed mid-run (F5.2).
 - **Alternatives:** switch to the workflow for its cost (breaks the rule: it misses the bar); adjust the patterns and score again (moves the goalposts after seeing the results).
+
+### F5.4 Fixes after the first real run, made before the second
+- **Context:** F5.3. Both versions failed for mostly the same reasons, so the fixes go into code and rules they share.
+- **Decision, worked out by code instead of the AI:**
+  - Each order now carries its return deadline and damage-report deadline, with whether they have passed; when Express would arrive; and a duplicate payment, if there is one (`CustomerScope._worked_out`).
+  - The claim check also catches an order number that isn't on the sender's account, and telling the customer they "qualify" for something.
+  - "Friday, January 8" was read as two dates, this Friday and January 8, which could wrongly block an Express upgrade. Found while looking into a02, though not its cause.
+- **Decision, in the prompts:** one shared block, `agent.ANSWER_RULES`: don't answer yes or no when neither the policy nor the records cover it; give the deadline or refund time for that exact request; say plainly when something isn't possible and what still is; name the item; point out a problem the customer hasn't mentioned. In the workflow, a replacement is listed as "only if it arrived wrong or damaged".
+- **Test corrections:** a05 and a06 accept correct wordings that were failed. l01, l08 and x05 must now say the 30 days are over; l01 had passed without it. The bar and the rule for choosing are unchanged.
+- **Limit:** these fixes come from failures on the same 44 emails, so a better score on them proves less than the first one did. New emails, not seen while fixing, are needed for a fair number.
+- **Alternatives:** an example reply for each failed email in the prompt (coaching for the test); a list of served countries (the policy has none, and inventing one would be worse).
+- **Evidence:** `tests/unit/test_worked_out.py`, `test_claims.py`, `test_replies_eval.py`. The first run is kept in `evals/reply_results/run-1/`.

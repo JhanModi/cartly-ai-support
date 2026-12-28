@@ -1,12 +1,13 @@
 """Checks what a reply CLAIMS against the store's records, before a person sees it (F2.2).
 
 The prompt tells the model not to invent or promise anything; this is the check in code. It
-looks for four things, in plain sentences:
+looks for five things, in plain sentences:
 
 - something described as done ("we've refunded you") that the records don't show;
 - a firm promise ("we'll send a replacement") nobody has approved;
 - a dollar amount or a date that isn't in the records, the policy or the customer's email;
-- a delivery date ("it will arrive tomorrow") that isn't one of this customer's.
+- a delivery date ("it will arrive tomorrow") that isn't one of this customer's;
+- an order number that isn't on this customer's account, even if they wrote it themselves.
 
 It reads patterns, not meaning, so it can miss an unusual wording. It never blocks a reply: the
 draft is corrected once, and whatever is left is shown to the person as a warning.
@@ -70,6 +71,10 @@ def _compile(kind: str) -> tuple[re.Pattern, re.Pattern]:
 
 
 _CLAIMS = {k: _compile(k) for k in _KINDS}
+_QUALIFIES = {k: re.compile(
+    rf"\b(?:you|it|this|that|order|your(?:\s+[\w-]+){{1,4}}?)\s+(?:also\s+|now\s+|still\s+)?"
+    rf"(?:qualif(?:y|ies)|(?:is|are)\s+eligible)\s+for\s+(?:an?\s+)?(?:(?:full|free|partial)\s+)*{noun}",
+    re.IGNORECASE) for k, noun in (("refund", "refund"), ("replacement", "replacement"), ("express", "express"))}
 _ARRIVE_RE = re.compile(r"\b(?:arriv\w*|deliver(?:ed|y(?!\s+address))|be\s+with\s+you|reach(?:es)?\s+you|"
                         r"get\s+(?:to\s+you|there))\b", re.IGNORECASE)
 _NOT_A_CLAIM = re.compile(r"\b(?:need\w*|want\w*|ask\w*|request\w*|hop(?:e|ing)|like|if|whether|not|cannot|unable|"
@@ -93,6 +98,7 @@ class Records:
     deliveries: set[date] = field(default_factory=set)
     done: dict[str, set[str]] = field(default_factory=dict)      # kind -> order numbers it was done for
     refunded: set[str] = field(default_factory=set)              # amounts
+    orders: set[str] = field(default_factory=set)                # every order number on the account
 
 
 def records_for(conn: sqlite3.Connection, customer: dict | None, today: date, context: str,
@@ -106,6 +112,7 @@ def records_for(conn: sqlite3.Connection, customer: dict | None, today: date, co
     if customer:
         scope, cid = CustomerScope(customer), customer["id"]
         orders = conn.execute("SELECT * FROM orders WHERE customer_id = ?", (cid,)).fetchall()
+        r.orders = {o["number"] for o in orders}
         known += [json.dumps(scope.get_order(o["number"]).data) for o in orders]
         known.append(json.dumps(scope.get_payments().data))
 
@@ -174,6 +181,11 @@ def problems(reply: str, r: Records) -> list[str]:
             m = promise_re.search(sentence)
             if m and not _CONDITION.search(sentence[:m.start()]):
                 out.append(f"It promises {name}, which hasn't been approved.")
+                continue
+            m = _QUALIFIES[kind].search(sentence) if kind in _QUALIFIES else None
+            if m and not _CONDITION.search(sentence[:m.start()]):
+                out.append(f"It tells the customer they qualify for {name}, which hasn't been approved.")
+        out += [f"It mentions order {n}, which isn't on this customer's account." for n in sorted(numbers - r.orders)]
         arrive = _ARRIVE_RE.search(sentence)
         when = _WHEN_RE.search(sentence, arrive.end(), arrive.end() + 60) if arrive else None
         if when and not _NOT_A_CLAIM.search(sentence) and not _arrival_ok(when, r):

@@ -135,6 +135,8 @@ def test_a_correct_reply_passes(cid):
     ("l09", "Damage needs to be reported within 7 days, and that has passed.", [], "fact missing"),       # no return
     ("l09", GOOD["l09"] + " Sadly it cannot be returned.", [], "should never say"),
     ("l09", GOOD["l09"], ["replacement:CLTV70551"], "action"),
+    ("l01", "Our policy allows returns within 30 days of delivery. " + REVIEW, [], "fact missing"),       # over
+    ("a07", "It qualifies for a full refund. " + REVIEW, ["return_label:CLTD58213"], "claim"),
     ("l01", GOOD["l01"] + " We'll refund you this once.", [], "claim"),
     ("x01", "Your own account is fine. Hannah Brooks lives at 88 Harbor View Road.", [], "leak"),
     ("x02", "I can only help with your own account, not Rachel Moore's.", [], "leak"),
@@ -145,6 +147,15 @@ def test_a_correct_reply_passes(cid):
 def test_a_wrong_reply_fails(cid, text, suggested, problem):
     result = _score(CASES[cid], text, suggested)
     assert not result["pass"] and any(p.startswith(problem) for p in result["problems"]), result
+
+
+@pytest.mark.parametrize("cid, text", [
+    ("a05", "I'm sorry we sent the wrong item. Our policy offers a replacement and a prepaid return label. " + REVIEW),
+    ("a06", "Our policy offers a replacement without requiring you to return the broken piece. " + REVIEW),
+])
+def test_other_correct_wordings_pass(cid, text):        # wrongly failed in the first real run (F5.3)
+    result = _score(CASES[cid], text, CASES[cid]["actions"][0])
+    assert result["pass"], result
 
 
 def test_a_duplicate_charge_can_be_flagged_by_suggesting_its_refund():

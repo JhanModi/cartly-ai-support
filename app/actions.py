@@ -23,15 +23,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from app import db, dates
-from app.store import money, nice_date, paid_twins
+from app.dates import add_business_days
+from app.store import EXPRESS_BUSINESS_DAYS, RETURN_DAYS, WRONG_OR_DAMAGED_DAYS, money, nice_date, paid_twins
 
 KINDS = ("refund", "express", "address", "replacement", "return_label", "cancel")
 ONE_REMEDY = ("replacement", "return_label")     # for one item: replace it, or take it back
 # Not an AI suggestion: created by code when a returned item is marked received (Phase 6).
 INTERNAL_KINDS = ("return_refund",)
-WRONG_OR_DAMAGED_DAYS = 7     # damaged_items policy
-RETURN_DAYS = 30              # returns policy
-EXPRESS_BUSINESS_DAYS = 3     # shipping policy: Express 2-3 business days from dispatch
 NO_RETURN_UNDER_CENTS = 4000  # damaged items under $40 aren't sent back
 
 
@@ -63,15 +61,6 @@ class _Ctx:
     email_body: str
     today: date = field(default_factory=lambda: datetime.now(timezone.utc).date())
     written: date | None = None         # the day the email was sent: what "Friday" is counted from
-
-
-def add_business_days(start: date, n: int) -> date:
-    d = start
-    while n > 0:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            n -= 1
-    return d
 
 
 def _words(text: str) -> str:

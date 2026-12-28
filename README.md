@@ -94,7 +94,7 @@ picks the provider, removes personal data for outside providers and restores it 
 - **Agent or fixed workflow?** A simpler version that drafts with one AI call passed **35 of 44**, with
   about a third of the AI calls and less than half the text. It missed the bar too, so by the rule
   written down first, nothing changes until the failures are fixed. Every reply is in
-  [evals/reply_results/](evals/reply_results/).
+  [evals/reply_results/run-1/](evals/reply_results/run-1/).
 
 How to run them: [docs/developer.md](docs/developer.md). Why things are the way they are:
 [docs/decisions.md](docs/decisions.md), which starts with the five decisions that matter most.
