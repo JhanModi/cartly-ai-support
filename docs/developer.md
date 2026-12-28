@@ -267,7 +267,7 @@ The default config has four providers:
   A tool-call step another provider wrote (failover mid-turn) gets Google's placeholder signature.
   Its free tier is small (20 requests a day for this model), so it's the overflow for Groq, not the main provider.
 - **groq-20b**: premium, `openai/gpt-oss-20b` on the same Groq key. Groq's limits are per model, so it
-  has its own free allowance (1000 requests a day, 8000 tokens a minute): the last premium fallback.
+  has its own free allowance (1000 requests a day, or 100 on some keys, F5.5; 8000 tokens a minute): the last premium fallback.
 - **ollama**: fast, `http://127.0.0.1:11434/v1`, `qwen3.5:4b`, 4096-token window (Ollama's runtime context, not the model card's).
   `reasoning_effort = "none"` turns thinking off, and `keep_alive = -1` keeps the model loaded.
   Free the memory with `ollama stop qwen3.5:4b`. `trusted = true` (local: gets original text) and

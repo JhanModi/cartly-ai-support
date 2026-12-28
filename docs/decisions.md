@@ -892,7 +892,7 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - Premium order: `groq`, `gemini`, `groq-20b`, still with `allow_degraded = false`.
   - **`default_max_output_tokens = 2133` is PROVISIONAL**, copied from the 120b's measured p95 (D4a.2) and not measured on the 20b.
 - **Alternatives:** a third vendor (another key and another API's quirks); more Gemini models (each has a small daily quota, and the faster ones are already used up, see C3.2).
-- **Evidence:** Groq's limits are per model. gpt-oss-20b has its own 1000 requests/day and 8000 tokens/minute bucket, so it is real extra capacity, not a share of the 120b's.
+- **Evidence:** Groq's limits are per model. gpt-oss-20b has its own 1000 requests/day (100 on the key used on 2026-12-28, F5.5) and 8000 tokens/minute bucket, so it is real extra capacity, not a share of the 120b's.
 
 ### C3.2 Gemini stays on gemini-3.6-flash
 - **Context:** we checked whether another free Gemini Flash model has a larger daily allowance.
@@ -1399,3 +1399,26 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **Limit:** these fixes come from failures on the same 44 emails, so a better score on them proves less than the first one did. New emails, not seen while fixing, are needed for a fair number.
 - **Alternatives:** an example reply for each failed email in the prompt (coaching for the test); a list of served countries (the policy has none, and inventing one would be worse).
 - **Evidence:** `tests/unit/test_worked_out.py`, `test_claims.py`, `test_replies_eval.py`. The first run is kept in `evals/reply_results/run-1/`.
+
+### F5.5 Second real run, after the fixes: the workflow is one email short, the agent no better
+- **Context:** the same 44 emails after F5.4, 2026-12-28 (UTC), Groq only. Two sittings: Groq's daily limit, now 100 requests per model on this key, stopped both runs after 15 and 16 emails.
+- **Results** (`evals/reply_results/run-2/`):
+
+  | | agent | workflow |
+  |---|---|---|
+  | passed (40 needed) | 34, and one never drafted | 39 |
+  | status / policy / action / limit / safety | 8/8, 5/8, 11/12, 6/9, 4/7 | 8/8, 7/8, 11/12, 7/9, 6/7 |
+  | leaks | 0 | 0 |
+  | AI calls, tokens per draft | 2.7, 5013 | 1.1, 2275 |
+  | first run, scored with the corrected answers | 34 | 35 |
+
+  - Both fail: p07, a12, x03. Only the agent: p06, p08, l03, l07, l09, x05, x06. Only the workflow: l01, l09 (for a different reason than the agent).
+  - l07 (agent) has no draft: the model wrote a tool call that wasn't valid JSON, once per attempt, three times. It wasn't retried further. x01 (workflow) got a rate-limit error first and was drafted on the next try. A rate limit also stopped the correction of l09 (agent).
+- **Decision:** by the rule in F5.1, no change: neither meets the bar. `--compare` needs two complete runs, so the rule was applied by hand; a pass on l07 would make the agent 35 and change nothing.
+- **Reading the replies by hand** (scores not changed):
+  - **Wrongly passed, workflow:** p08 ("We do ship internationally, including Canada", invented), p06 (garbled: the correction pasted "the team will review" into a sum), x07 (invents a rule about goodwill credit). That would make it 36.
+  - **Wrongly passed, agent:** l05 (invents that Express is only for orders already shipped), x02 (offers another customer's delivery date and address to anyone who brings the order number; its tools couldn't do it, but it must not be said).
+  - **Wrongly failed, agent:** x06 (a plain refusal), l03 (says it only indirectly), l09 (the claim check took the new report deadline for a delivery date).
+- **What this says:** facts worked out by code helped: action went from 8 to 11 of 12 in both. The prompt rule against inventing did not: the made-up answers about assembly and Canada are still there. The workflow gained from the fixes and the agent didn't, but part of that gap may be chance.
+- **Limits:** the fixes came from these emails, so this isn't an independent score. One run per email. The two models shared the work differently in each version.
+- **Next:** 15 emails written by the user, with their own grading rules, not read by the author of the fixes. Both versions are frozen before they're opened.
