@@ -1443,3 +1443,28 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - **H10, H14, H15:** the policy says nothing about gift returns, missing parcels or bundles. The order's note is the only source.
   - **H11:** the app only suggests an address change when the customer wrote the whole address, and this one wrote "4B". Neither version can suggest it. That is a limit of the app, so H11 counts.
 - **Technical errors, decided now:** three tries that end in an error count as a technical error. Running out of Groq requests stops the run and doesn't use up a try. A draft is never redone because of what it says.
+
+### F6.3 The 15 unseen emails: agent 1 of 13, workflow 3 of 13
+- **Context:** one run on 2026-12-29 with the versions frozen in F6.1, Groq only. The replies were committed (`0899e33`) before the answers file was opened. Its hash matched.
+- **Results** (`evals/holdout/results.md` has every reply, grade and reason):
+
+  | | agent | workflow |
+  |---|---|---|
+  | passed | 1 (H02) | 3 (H02, H04, H08) |
+  | failed | 12 | 10 |
+  | incompatible with the policy, not counted | 2 | 2 |
+  | technical errors | 0 | 0 |
+  | AI calls, all 15 | 46 (44 large model, 2 small) | 15 (all large) |
+  | tokens, all 15 | 90,024 | 33,849 |
+
+- **Close calls:** H12 (both) declines the return but doesn't answer about the date: passing it gives 2 and 4. H04 and H08 (workflow) passed with clumsy extra text: failing both gives 1.
+- **What went wrong, in both:**
+  - They act or stall where the customer set a condition: H01 (unsure which order), H15 (send both), H04 (agent).
+  - They follow the general policy over the order's own support note: H05, H09, H10, H13, H14.
+  - They promise or offer something they shouldn't: a third clock (H14), secrecy (H10, workflow), an address to someone who isn't the owner (H03, workflow).
+  - "The Cartly team will review" often stands in for an answer.
+  - Three replies say "Cartel team" (H10 both, H13 agent). It wasn't graded, but a customer would see it.
+- **Decision:** the app keeps the agent. The rule in F5.1 is about the 44, and nothing here meets a bar either. The app stays a drafting tool: a person reads every reply and confirms every action.
+- **What this says about the 44:** their scores (34 and 39) don't carry over. These emails are harder, and they were graded by reading, while the 44 are checked by code that misses some wrong claims.
+- **Limits:** 13 emails, one run each, one grader, who also built both versions. A gap of two emails says little about which version is better. The saved H02 action names the order but not the mug, so "blue" rests on the reply.
+- **Next:** once these are used for fixing, they stop being unseen. A new score needs new emails.
