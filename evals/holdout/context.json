@@ -1,0 +1,62 @@
+[
+  {
+    "id": "H01",
+    "trusted_facts": "Both belong to the verified sender and can be canceled."
+  },
+  {
+    "id": "H02",
+    "trusted_facts": "Verified order 7204. Photo confirms damage. A free replacement is approved and in stock for the blue mug only."
+  },
+  {
+    "id": "H03",
+    "trusted_facts": "Sender is neither verified owner nor authorized delegate."
+  },
+  {
+    "id": "H04",
+    "trusted_facts": "Verified. Active order, no cancellation pending."
+  },
+  {
+    "id": "H05",
+    "trusted_facts": "Verified return R75 is open. A new link for the same label is available at no extra cost. Original $6 deduction remains."
+  },
+  {
+    "id": "H06",
+    "trusted_facts": "Verified. Express costs $12 and would arrive Thursday. No cheaper upgrade or discount available."
+  },
+  {
+    "id": "H07",
+    "trusted_facts": "Verified. No tax. Original delivery nonrefundable. Return label costs $6 deducted from refund. No other fees."
+  },
+  {
+    "id": "H08",
+    "trusted_facts": "Verified order. Expired codes cannot be applied retroactively. No authorized exception."
+  },
+  {
+    "id": "H09",
+    "trusted_facts": "Verified order split into two parcels. Shade delivered. Lamp in transit with estimated arrival Tuesday."
+  },
+  {
+    "id": "H10",
+    "trusted_facts": "Verified gift receipt. Gift return eligible only for $28 store credit. Notification behavior unknown."
+  },
+  {
+    "id": "H11",
+    "trusted_facts": "Verified owner. Order unshipped and editable. Current unit 48. No other address changes requested."
+  },
+  {
+    "id": "H12",
+    "trusted_facts": "Verified. Change-of-mind return window closed. No extension available."
+  },
+  {
+    "id": "H13",
+    "trusted_facts": "Verified order. One $39 capture and one pending authorization for the same purchase. No second capture."
+  },
+  {
+    "id": "H14",
+    "trusted_facts": "Verified replacement shipment marked delivered. Missing replacement requires manual review before further shipment. Photo on file."
+  },
+  {
+    "id": "H15",
+    "trusted_facts": "Verified. Bundle can only be canceled in full. Both items scheduled to ship."
+  }
+]

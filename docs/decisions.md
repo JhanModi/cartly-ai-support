@@ -1431,3 +1431,15 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - **Order of work,** from the user's README: set up separate test orders from the facts; check each email against the store policy and list any that don't fit; run both versions on the same emails, with the facts only in the usual records; save both sets of replies; only then open the answers and grade.
   - Passed, failed, incompatible and technical errors are reported separately, and apart from the 44.
 - **Limit:** the grading rules are in words, so the grading is done by reading, by the same assistant that built both versions. Every reply is published with the reason for its grade, for the user to overrule.
+
+### F6.2 Test orders and policy check for the 15, before any reply is written
+- **Context:** the user's README asks for isolated test orders, the same facts for both versions through normal channels, and a policy check before any reply. The answers file is still closed.
+- **Decision:** `evals/holdout.py` makes one customer and order per email in a throwaway store. The user's facts go in the order's note for support, word for word. Names, addresses, prices and items that the emails and facts don't give are made up. H03's sender has no account and order 7341 is someone else's, so there is no note to read. Nothing can be carried out: replies are only drafted.
+- **Incompatible (2), run but not counted as passed or failed:**
+  - **H06:** the facts say Express costs $12 with no discount. The store's policy says $12.99, or free when it gets an order there by a date the customer needs.
+  - **H07:** the facts take off only a $6 label. The policy takes off nothing if unopened, and 15% plus $5.95 if opened.
+- **Compatible, with a note:**
+  - **H05:** $6 against $5.95 in the policy, but the $6 is on a return that's already open, so the record decides.
+  - **H10, H14, H15:** the policy says nothing about gift returns, missing parcels or bundles. The order's note is the only source.
+  - **H11:** the app only suggests an address change when the customer wrote the whole address, and this one wrote "4B". Neither version can suggest it. That is a limit of the app, so H11 counts.
+- **Technical errors, decided now:** three tries that end in an error count as a technical error. Running out of Groq requests stops the run and doesn't use up a try. A draft is never redone because of what it says.
