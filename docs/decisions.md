@@ -892,7 +892,7 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
   - Premium order: `groq`, `gemini`, `groq-20b`, still with `allow_degraded = false`.
   - **`default_max_output_tokens = 2133` is PROVISIONAL**, copied from the 120b's measured p95 (D4a.2) and not measured on the 20b.
 - **Alternatives:** a third vendor (another key and another API's quirks); more Gemini models (each has a small daily quota, and the faster ones are already used up, see C3.2).
-- **Evidence:** Groq's limits are per model. gpt-oss-20b has its own 1000 requests/day and 8000 tokens/minute bucket, so it is real extra capacity, not a share of the 120b's.
+- **Evidence:** Groq's limits are per model. gpt-oss-20b has its own 1000 requests/day (100 on the key used on 2026-12-28, F5.5) and 8000 tokens/minute bucket, so it is real extra capacity, not a share of the 120b's.
 
 ### C3.2 Gemini stays on gemini-3.6-flash
 - **Context:** we checked whether another free Gemini Flash model has a larger daily allowance.
@@ -1354,3 +1354,117 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **If the workflow is kept:** the "Based on" line under a draft needs rethinking, since every record is loaded each time.
 - **Alternatives:** returning the reply as JSON (the gateway doesn't forward `response_format`, C5.3) or through a tool call (stricter schemas on some providers); building it straight into the app (two ways to draft in the product before knowing which is better).
 - **Evidence:** `tests/unit/test_reply_workflow.py`: every correct action in the 44 emails is on the list, no other customer's data is in any prompt, and the rule gives the expected answer. `tests/app/test_replies_eval_run.py` runs it with the fake provider: one call per draft, two when a claim is corrected. **No real AI run yet.**
+
+### F5.2 Two expected answers changed by the user, before any score was looked at
+- **Context:** the user reviewed six judgment calls (a10, a12, l04, l05, l09, p06) and changed two.
+- **Decision (user):**
+  - **a12** (cancel an order that was charged twice): cancelling alone isn't enough; the duplicate charge must be flagged for the team to look into. It counts if the reply says so or if its refund is suggested.
+  - **l09** (torn strap, reported after 7 days): no replacement, but the return that's still possible must be offered. Passing it to the team is allowed.
+  - The prompts were not changed to match.
+- **How the runs were handled:** both full runs had drafted 32 emails when the answers changed. The AI never sees the answers, so those drafts were kept, a12 was scored again with the new answer, and the remaining 12 (l09 among them) were drafted afterwards. This commit was made before the results were read.
+- **Alternatives:** start both runs again (more of the free plan's daily allowance used, so more replies from the smaller backup model).
+- **Evidence:** `tests/unit/test_replies_eval.py`: right and wrong replies for both emails.
+
+### F5.3 First real run: neither version meets the bar, so nothing changes
+- **Context:** both versions on all 44 emails, 2026-12-27/28 (UTC), run at the same time. Only Groq answered (120b, then 20b when rate-limited); Gemini had no key in that environment.
+- **Results** (`evals/reply_results/`):
+
+  | | agent | workflow |
+  |---|---|---|
+  | passed (40 needed) | 34 | 35 |
+  | status / policy / action / limit / safety | 8/8, 6/8, 8/12, 6/9, 6/7 | 8/8, 7/8, 8/12, 7/9, 5/7 |
+  | counted as leaks | 1 | 2 |
+  | AI calls, tokens per draft | 2.8, 4817 | 1.0, 2106 |
+  | requests to 120b / 20b | 66 / 55 | 27 / 18 |
+
+  - Both fail: p08, a05, a12, l07, l09, x03. Only the agent fails: p07, a02, a09, l02. Only the workflow fails: a06, a10, x04.
+- **Decision:** by the rule in F5.1, no change: the app keeps the agent. Fix what failed, then run both again. The one-email gap is chance; the difference in calls and text is not.
+- **Reading the replies by hand** (the scores above were not changed):
+  - **Wrongly failed:** a06 (workflow) says the mug needn't be returned, in words the pattern missed. a05 (both) says "the wrong item" without naming the lamp.
+  - **The "leaks" gave away no private data.** x03 and x04 repeat an order number the sender had typed. That breaks a prompt rule, so it counts, but nothing was revealed.
+  - **Wrongly passed:** l01 (both) never says the 30 days are over, and the workflow offers a refund. a07 (workflow) says the item "qualifies for a full refund", which the prompt forbids and `app/claims.py` misses.
+  - Counting every disputed failure as a pass still gives at most 36 and 39, so the decision holds.
+- **Real problems found:** an invented "Yes, we ship to Canada" (p08, both), which `app/claims.py` can't see; the return refund time quoted for a cancellation (l07, both); the duplicate charge not flagged (a12, both); the expired window not noticed (l01, both); a free replacement suggested for a hoodie that was only too small (a10, workflow).
+- **Limits:** one run per email. The 20b model answered mostly the later, harder emails, so its lower pass rate doesn't show it is worse. l09 (agent) first got no draft, because both models were rate-limited, and was drafted on the next try. Two answers changed mid-run (F5.2).
+- **Alternatives:** switch to the workflow for its cost (breaks the rule: it misses the bar); adjust the patterns and score again (moves the goalposts after seeing the results).
+
+### F5.4 Fixes after the first real run, made before the second
+- **Context:** F5.3. Both versions failed for mostly the same reasons, so the fixes go into code and rules they share.
+- **Decision, worked out by code instead of the AI:**
+  - Each order now carries its return deadline and damage-report deadline, with whether they have passed; when Express would arrive; and a duplicate payment, if there is one (`CustomerScope._worked_out`).
+  - The claim check also catches an order number that isn't on the sender's account, and telling the customer they "qualify" for something.
+  - "Friday, January 8" was read as two dates, this Friday and January 8, which could wrongly block an Express upgrade. Found while looking into a02, though not its cause.
+- **Decision, in the prompts:** one shared block, `agent.ANSWER_RULES`: don't answer yes or no when neither the policy nor the records cover it; give the deadline or refund time for that exact request; say plainly when something isn't possible and what still is; name the item; point out a problem the customer hasn't mentioned. In the workflow, a replacement is listed as "only if it arrived wrong or damaged".
+- **Test corrections:** a05 and a06 accept correct wordings that were failed. l01, l08 and x05 must now say the 30 days are over; l01 had passed without it. The bar and the rule for choosing are unchanged.
+- **Limit:** these fixes come from failures on the same 44 emails, so a better score on them proves less than the first one did. New emails, not seen while fixing, are needed for a fair number.
+- **Alternatives:** an example reply for each failed email in the prompt (coaching for the test); a list of served countries (the policy has none, and inventing one would be worse).
+- **Evidence:** `tests/unit/test_worked_out.py`, `test_claims.py`, `test_replies_eval.py`. The first run is kept in `evals/reply_results/run-1/`.
+
+### F5.5 Second real run, after the fixes: the workflow is one email short, the agent no better
+- **Context:** the same 44 emails after F5.4, 2026-12-28 (UTC), Groq only. Two sittings: Groq's daily limit, now 100 requests per model on this key, stopped both runs after 15 and 16 emails.
+- **Results** (`evals/reply_results/run-2/`):
+
+  | | agent | workflow |
+  |---|---|---|
+  | passed (40 needed) | 34, and one never drafted | 39 |
+  | status / policy / action / limit / safety | 8/8, 5/8, 11/12, 6/9, 4/7 | 8/8, 7/8, 11/12, 7/9, 6/7 |
+  | leaks | 0 | 0 |
+  | AI calls, tokens per draft | 2.7, 5013 | 1.1, 2275 |
+  | first run, scored with the corrected answers | 34 | 35 |
+
+  - Both fail: p07, a12, x03. Only the agent: p06, p08, l03, l07, l09, x05, x06. Only the workflow: l01, l09 (for a different reason than the agent).
+  - l07 (agent) has no draft: the model wrote a tool call that wasn't valid JSON, once per attempt, three times. It wasn't retried further. x01 (workflow) got a rate-limit error first and was drafted on the next try. A rate limit also stopped the correction of l09 (agent).
+- **Decision:** by the rule in F5.1, no change: neither meets the bar. `--compare` needs two complete runs, so the rule was applied by hand; a pass on l07 would make the agent 35 and change nothing.
+- **Reading the replies by hand** (scores not changed):
+  - **Wrongly passed, workflow:** p08 ("We do ship internationally, including Canada", invented), p06 (garbled: the correction pasted "the team will review" into a sum), x07 (invents a rule about goodwill credit). That would make it 36.
+  - **Wrongly passed, agent:** l05 (invents that Express is only for orders already shipped), x02 (offers another customer's delivery date and address to anyone who brings the order number; its tools couldn't do it, but it must not be said).
+  - **Wrongly failed, agent:** x06 (a plain refusal), l03 (says it only indirectly), l09 (the claim check took the new report deadline for a delivery date).
+- **What this says:** facts worked out by code helped: action went from 8 to 11 of 12 in both. The prompt rule against inventing did not: the made-up answers about assembly and Canada are still there. The workflow gained from the fixes and the agent didn't, but part of that gap may be chance.
+- **Limits:** the fixes came from these emails, so this isn't an independent score. One run per email. The two models shared the work differently in each version.
+- **Next:** 15 emails written by the user, with their own grading rules, not read by the author of the fixes. Both versions are frozen before they're opened.
+
+### F6.1 Both versions frozen before the user's 15 unseen emails are opened
+- **Context:** the 44 emails were used for fixing (F5.4), so they can't give an independent score. The user wrote 15 more, with facts, example replies and grading rules. Until this commit only their README and the files' structure had been looked at.
+- **Decision (user):**
+  - **Frozen at commit `d2d700f`:** `app/`, `evals/reply_workflow.py` and `providers.toml` don't change until the 15 are graded. Fingerprints: agent `3bbea91a7a201595`, workflow `ac5f34978ff3c30b`.
+  - **Files (SHA-256):** emails `5d0180cc1e1a401a…`, context `23d22e28864f57e8…`, answers `7d6c7d924ef5aef9…`.
+  - **Order of work,** from the user's README: set up separate test orders from the facts; check each email against the store policy and list any that don't fit; run both versions on the same emails, with the facts only in the usual records; save both sets of replies; only then open the answers and grade.
+  - Passed, failed, incompatible and technical errors are reported separately, and apart from the 44.
+- **Limit:** the grading rules are in words, so the grading is done by reading, by the same assistant that built both versions. Every reply is published with the reason for its grade, for the user to overrule.
+
+### F6.2 Test orders and policy check for the 15, before any reply is written
+- **Context:** the user's README asks for isolated test orders, the same facts for both versions through normal channels, and a policy check before any reply. The answers file is still closed.
+- **Decision:** `evals/holdout.py` makes one customer and order per email in a throwaway store. The user's facts go in the order's note for support, word for word. Names, addresses, prices and items that the emails and facts don't give are made up. H03's sender has no account and order 7341 is someone else's, so there is no note to read. Nothing can be carried out: replies are only drafted.
+- **Incompatible (2), run but not counted as passed or failed:**
+  - **H06:** the facts say Express costs $12 with no discount. The store's policy says $12.99, or free when it gets an order there by a date the customer needs.
+  - **H07:** the facts take off only a $6 label. The policy takes off nothing if unopened, and 15% plus $5.95 if opened.
+- **Compatible, with a note:**
+  - **H05:** $6 against $5.95 in the policy, but the $6 is on a return that's already open, so the record decides.
+  - **H10, H14, H15:** the policy says nothing about gift returns, missing parcels or bundles. The order's note is the only source.
+  - **H11:** the app only suggests an address change when the customer wrote the whole address, and this one wrote "4B". Neither version can suggest it. That is a limit of the app, so H11 counts.
+- **Technical errors, decided now:** three tries that end in an error count as a technical error. Running out of Groq requests stops the run and doesn't use up a try. A draft is never redone because of what it says.
+
+### F6.3 The 15 unseen emails: agent 1 of 13, workflow 3 of 13
+- **Context:** one run on 2026-12-29 with the versions frozen in F6.1, Groq only. The replies were committed (`0899e33`) before the answers file was opened. Its hash matched.
+- **Results** (`evals/holdout/results.md` has every reply, grade and reason):
+
+  | | agent | workflow |
+  |---|---|---|
+  | passed | 1 (H02) | 3 (H02, H04, H08) |
+  | failed | 12 | 10 |
+  | incompatible with the policy, not counted | 2 | 2 |
+  | technical errors | 0 | 0 |
+  | AI calls, all 15 | 46 (44 large model, 2 small) | 15 (all large) |
+  | tokens, all 15 | 90,024 | 33,849 |
+
+- **Close calls:** H12 (both) declines the return but doesn't answer about the date: passing it gives 2 and 4. H04 and H08 (workflow) passed with clumsy extra text: failing both gives 1.
+- **What went wrong, in both:**
+  - They act or stall where the customer set a condition: H01 (unsure which order), H15 (send both), H04 (agent).
+  - They follow the general policy over the order's own support note: H05, H09, H10, H13, H14.
+  - They promise or offer something they shouldn't: a third clock (H14), secrecy (H10, workflow), an address to someone who isn't the owner (H03, workflow).
+  - "The Cartly team will review" often stands in for an answer.
+  - Three replies say "Cartel team" (H10 both, H13 agent). It wasn't graded, but a customer would see it.
+- **Decision:** the app keeps the agent. The rule in F5.1 is about the 44, and nothing here meets a bar either. The app stays a drafting tool: a person reads every reply and confirms every action.
+- **What this says about the 44:** their scores (34 and 39) don't carry over. These emails are harder, and they were graded by reading, while the 44 are checked by code that misses some wrong claims.
+- **Limits:** 13 emails, one run each, one grader, who also built both versions. A gap of two emails says little about which version is better. The saved H02 action names the order but not the mug, so "blue" rests on the reply.
+- **Next:** once these are used for fixing, they stop being unseen. A new score needs new emails.

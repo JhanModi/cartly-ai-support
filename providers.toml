@@ -60,7 +60,7 @@ reasoning_effort = "low"
 [[providers]]
 name = "groq-20b"
 # Third premium provider: Groq's free tier counts limits per model, so gpt-oss-20b has its
-# own 1000 requests/day and 8000 tokens/minute, separate from 120b's (C3.1).
+# own daily limit (1000 requests, but 100 on one key: F5.5) and 8000 tokens/minute, separate from 120b's (C3.1).
 base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
 model = "openai/gpt-oss-20b"

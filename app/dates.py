@@ -20,6 +20,8 @@ WEEKDAYS = {"mon": 0, "monday": 0, "tue": 1, "tues": 1, "tuesday": 1, "wed": 2, 
             "thurs": 3, "thursday": 3, "fri": 4, "friday": 4, "sat": 5, "saturday": 5, "sun": 6, "sunday": 6}
 WEEKDAY = "|".join(sorted(WEEKDAYS, key=len, reverse=True))
 _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+# "Friday, January 8": the weekday belongs to the date, it isn't a second one.
+_NAMED_DAY_RE = re.compile(rf"\b(?:{WEEKDAY})\b[,\s]+(?:the\s+)?(?=(?:{MONTH})\b|\d)", re.IGNORECASE)
 _WEEKDAY_RE = re.compile(rf"\b(next\s+)?({WEEKDAY})\b", re.IGNORECASE)
 _NAMED = {"christmas eve": (12, 24), "christmas": (12, 25), "new year's eve": (12, 31), "valentine's": (2, 14)}
 
@@ -43,10 +45,19 @@ def _next(month: int, day: int, start: date) -> date | None:
     return None
 
 
+def add_business_days(start: date, n: int) -> date:
+    d = start
+    while n > 0:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
 def upcoming(text: str, start: date) -> set[date]:
     """The dates a text written on `start` could mean, from that day on: "Dec 18", "the 18th",
     "Friday", "tomorrow", "the weekend", "Christmas" or an ISO date."""
-    text = text.replace("\u2019", "'")
+    text = _NAMED_DAY_RE.sub(" ", text.replace("\u2019", "'"))
     found: set[date | None] = set()
     for m in _ISO_RE.finditer(text):
         try:

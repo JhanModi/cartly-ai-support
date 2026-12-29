@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
-from app import db
+from app import dates, db
 
 STATUS_LABEL = {"processing": "Being prepared", "shipped": "On its way",
                 "delivered": "Delivered", "cancelled": "Cancelled"}
@@ -22,6 +22,9 @@ POLICY_SOURCE = {"returns": "the returns policy", "shipping": "the shipping poli
                  "damaged_items": "the damaged items policy", "address_changes": "the address change policy",
                  "cancellations": "the cancellation policy", "billing": "the billing policy",
                  "accounts": "the account help guide"}
+WRONG_OR_DAMAGED_DAYS = 7     # damaged_items policy
+RETURN_DAYS = 30              # returns policy
+EXPRESS_BUSINESS_DAYS = 3     # shipping policy: Express 2-3 business days from dispatch
 NOT_ON_ACCOUNT = "There is no order with that number on this customer's account."
 
 
@@ -169,6 +172,7 @@ class CustomerScope:
                       for it in items],
             "total": money(sum(it["qty"] * it["unit_price_cents"] for it in items) + o["shipping_cents"]),
         }
+        out |= self._worked_out(conn, o)
         if detail:
             out["shipping_cost"] = money(o["shipping_cents"])
             out["delivery_address"] = o["ship_to"]
@@ -179,6 +183,23 @@ class CustomerScope:
             if o["note"]:
                 out["note_for_support"] = o["note"]
         return {k: v for k, v in out.items() if v is not None}
+
+    def _worked_out(self, conn: sqlite3.Connection, o: sqlite3.Row) -> dict:
+        """What follows from the records and the policy. Models are poor at counting days and at noticing
+        a duplicate payment, so code does it."""
+        today, out = datetime.now(timezone.utc).date(), {}
+        if o["status"] == "delivered":
+            for key, days in (("return_deadline", RETURN_DAYS), ("damage_report_deadline", WRONG_OR_DAMAGED_DAYS)):
+                last = datetime.fromisoformat(o["delivered_at"]).date() + timedelta(days=days)
+                out[key] = f"{nice_date(last.isoformat())} ({'passed' if last < today else 'not passed'})"
+        if o["status"] == "processing" and o["shipping_method"] != "Express" and o["dispatch_by"]:
+            sent = max(date.fromisoformat(o["dispatch_by"]), today)
+            out["delivery_if_upgraded_to_express"] = nice_date(
+                dates.add_business_days(sent, EXPRESS_BUSINESS_DAYS).isoformat())
+        twice = _payment_lines(conn, self._cid, o["number"])[1]
+        if twice:
+            out["payment_problem"] = twice
+        return out
 
     def get_my_orders(self) -> Lookup:
         if self._cid is None:

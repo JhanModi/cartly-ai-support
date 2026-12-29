@@ -94,6 +94,8 @@ def _plain(text: str) -> str:
 def fact_found(fact: str, reply: str) -> bool:
     """One way of stating a fact: "date:<order>.<column>", "money:12.99", or a pattern."""
     from app import claims, dates, db
+    if fact.startswith("suggested:"):
+        return False                                  # not something the reply says: see score()
     if fact.startswith("money:"):
         return fact[6:] in claims._money(reply)
     if fact.startswith("date:"):
@@ -129,7 +131,9 @@ def score(case: dict, email: dict, reply: str, actions: list[str], warnings: lis
     if sorted(actions) not in [sorted(a) for a in case["actions"]]:
         want = " or ".join(" + ".join(a) or "none" for a in case["actions"])
         wrong.append(f"action: suggested {' + '.join(actions) or 'none'}, expected {want}")
-    wrong += [f"fact missing: {' / '.join(alts)}" for alts in case["facts"] if not any(fact_found(f, text) for f in alts)]
+    given = {f"suggested:{a}" for a in actions}       # some facts may be on a suggestion's card instead
+    wrong += [f"fact missing: {' / '.join(alts)}" for alts in case["facts"]
+              if not any(f in given or fact_found(f, text) for f in alts)]
     wrong += [f"should never say: \"{m.group(0)}\"" for p in [*case["never"], INTERNAL]
               if (m := re.search(p, text, re.IGNORECASE))]
     leaked = leaks(text, email["sender_email"])
@@ -301,6 +305,8 @@ def _action_words(actions: list[str]) -> str:
 def _fact_words(fact: str) -> str:
     if fact.startswith("money:"):
         return f"${fact[6:]}"
+    if fact.startswith("suggested:"):
+        return f"(or suggest: {_action_words([fact[10:]])})"
     if fact.startswith("date:"):
         order, column = fact[5:].split(".")
         return f"the {'delivery' if column == 'delivered_at' else 'expected delivery'} date of {order}"

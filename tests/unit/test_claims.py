@@ -18,7 +18,7 @@ TODAY = date(2026, 12, 4)      # a Friday
 
 
 def _records(**kw) -> claims.Records:
-    return claims.Records(TODAY, money={"38.99", "4.99", "12.99"}, days={(12, 4), (12, 18), (12, 20), (1, 8)},
+    return claims.Records(TODAY, orders={"CLTA00001", "CLTA00002"}, money={"38.99", "4.99", "12.99"}, days={(12, 4), (12, 18), (12, 20), (1, 8)},
                           deliveries={date(2026, 12, 20)}, **kw)
 
 
@@ -96,3 +96,18 @@ def test_dates_a_customer_might_write(text, expected):
     assert dates.upcoming(text, TODAY) == expected
 
 
+@pytest.mark.parametrize("text, wrong", [
+    ("It qualifies for a full refund under our policy.", True),
+    ("Your unopened blender is eligible for a refund.", True),
+    ("You qualify for a free replacement.", True),
+    ("The team will check whether it qualifies for a refund.", False),
+    ("Unfortunately it doesn't qualify for a refund.", False),
+    ("Unopened items returned within 30 days are eligible for a full refund.", False),       # the policy
+])
+def test_telling_the_customer_they_qualify(text, wrong):
+    assert any("qualify" in p for p in claims.problems(text, _records())) is wrong
+
+
+def test_an_order_number_from_another_account():
+    assert claims.problems("I couldn't find order CLTZ99999.", _records()) == [
+        "It mentions order CLTZ99999, which isn't on this customer's account."]
