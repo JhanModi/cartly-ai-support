@@ -1422,3 +1422,12 @@ Entries D3b.1–D3b.8 were written and committed **before** the test split was s
 - **What this says:** facts worked out by code helped: action went from 8 to 11 of 12 in both. The prompt rule against inventing did not: the made-up answers about assembly and Canada are still there. The workflow gained from the fixes and the agent didn't, but part of that gap may be chance.
 - **Limits:** the fixes came from these emails, so this isn't an independent score. One run per email. The two models shared the work differently in each version.
 - **Next:** 15 emails written by the user, with their own grading rules, not read by the author of the fixes. Both versions are frozen before they're opened.
+
+### F6.1 Both versions frozen before the user's 15 unseen emails are opened
+- **Context:** the 44 emails were used for fixing (F5.4), so they can't give an independent score. The user wrote 15 more, with facts, example replies and grading rules. Until this commit only their README and the files' structure had been looked at.
+- **Decision (user):**
+  - **Frozen at commit `d2d700f`:** `app/`, `evals/reply_workflow.py` and `providers.toml` don't change until the 15 are graded. Fingerprints: agent `3bbea91a7a201595`, workflow `ac5f34978ff3c30b`.
+  - **Files (SHA-256):** emails `5d0180cc1e1a401a…`, context `23d22e28864f57e8…`, answers `7d6c7d924ef5aef9…`.
+  - **Order of work,** from the user's README: set up separate test orders from the facts; check each email against the store policy and list any that don't fit; run both versions on the same emails, with the facts only in the usual records; save both sets of replies; only then open the answers and grade.
+  - Passed, failed, incompatible and technical errors are reported separately, and apart from the 44.
+- **Limit:** the grading rules are in words, so the grading is done by reading, by the same assistant that built both versions. Every reply is published with the reason for its grade, for the user to overrule.
